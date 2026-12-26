@@ -195,3 +195,50 @@ def test_poll_classifies_error_auth_and_timeout(tmp_path: Path):
             poll_interval_seconds=60,
             clock_fn=lambda: next(ticks),
         ).wait_for_completion()
+
+
+def test_wait_for_dataset_ready_and_kernel_failure_diagnostics(tmp_path: Path):
+    class ReadyAwareFakeApi(FakeKaggleApi):
+        def __init__(self):
+            super().__init__(
+                existing_refs=["demo_user/reddit-sentiment-data"],
+                statuses=[
+                    SimpleNamespace(
+                        status="KERNELWORKERSTATUS.ERROR",
+                        failure_message="OOM in remote script",
+                    )
+                ],
+            )
+            self.dataset_status_calls = [
+                json.dumps({"status": "blobs_received", "current_version_number": 1}),
+                json.dumps({"status": "ready", "current_version_number": 1}),
+                json.dumps({"status": "ready", "current_version_number": 2}),
+            ]
+
+        def dataset_list(self, mine: bool = True, search: str = ""):
+            return [
+                SimpleNamespace(ref=ref, current_version_number=1)
+                for ref in self.existing_refs
+            ]
+
+        def dataset_status(self, dataset: str, format: str | None = None):
+            return self.dataset_status_calls.pop(0)
+
+        def kernels_output(self, slug: str, path: str):
+            (Path(path) / "reddit-sentiment-data-analyzer.log").write_text(
+                "line1\nline2\nFATAL: remote boom\n",
+                encoding="utf-8",
+            )
+
+    api = ReadyAwareFakeApi()
+    automator = _make_automator(tmp_path, api)
+    df = pd.DataFrame({"comment_id": ["c1"], "body_clean": ["Hello world!"]})
+    automator.prepare_and_upload_delta(df, run_date="2026-12-27")
+    assert api.created_version == 1
+    assert api.dataset_status_calls == []
+
+    with pytest.raises(KaggleExecutionError) as exc_info:
+        automator.wait_for_completion()
+    msg = str(exc_info.value)
+    assert "OOM in remote script" in msg
+    assert "FATAL: remote boom" in msg

@@ -144,17 +144,118 @@ class KaggleAutomator:
         self.kernel_dir.mkdir(parents=True, exist_ok=True)
         self.result_download_path.mkdir(parents=True, exist_ok=True)
 
-    def _dataset_exists(self) -> bool:
+    def _get_existing_dataset_version(self) -> int | None:
         try:
             items = self.api.dataset_list(mine=True, search=self.base_name) or []
         except Exception as exc:
             self.logger.warning("Could not list existing Kaggle datasets: %s", exc)
-            return False
+            return None
         for item in items:
             ref = getattr(item, "ref", None)
             if isinstance(ref, str) and ref.strip().lower() == self.dataset_slug.lower():
-                return True
-        return False
+                raw_ver = getattr(item, "current_version_number", None)
+                try:
+                    ver = int(raw_ver) if raw_ver is not None else 0
+                except (TypeError, ValueError):
+                    ver = 0
+                return max(ver, 1)
+        return None
+
+    def _wait_for_dataset_ready(
+        self,
+        *,
+        prev_version: int | None,
+        timeout_seconds: float = 180.0,
+        poll_seconds: float = 5.0,
+    ) -> None:
+        if not callable(getattr(self.api, "dataset_status", None)):
+            if self.post_upload_wait_seconds > 0:
+                self.logger.info(
+                    "Waiting %.0fs for Kaggle dataset propagation.",
+                    self.post_upload_wait_seconds,
+                )
+                self._sleep(self.post_upload_wait_seconds)
+            return
+
+        if self.post_upload_wait_seconds > 0:
+            self._sleep(min(5.0, self.post_upload_wait_seconds))
+
+        deadline = self._clock() + timeout_seconds
+        while True:
+            status_text = ""
+            current_ver: int | None = None
+            try:
+                try:
+                    raw = self.api.dataset_status(self.dataset_slug, format="json")
+                except TypeError:
+                    raw = self.api.dataset_status(self.dataset_slug)
+
+                if isinstance(raw, str) and raw.strip().startswith("{"):
+                    parsed = json.loads(raw)
+                    status_text = str(parsed.get("status", "")).strip().lower()
+                    raw_ver = parsed.get("current_version_number")
+                    if raw_ver is not None:
+                        current_ver = int(raw_ver)
+                else:
+                    status_text = str(raw).strip().lower()
+            except Exception as exc:
+                self.logger.debug(
+                    "Dataset status check glitch for '%s': %s",
+                    self.dataset_slug,
+                    exc,
+                )
+
+            if status_text == "failed":
+                raise KaggleExecutionError(
+                    f"Kaggle dataset '{self.dataset_slug}' version processing failed."
+                )
+
+            version_updated = (
+                prev_version is None or current_ver is None or current_ver > prev_version
+            )
+            if status_text == "ready" and version_updated:
+                if current_ver is not None:
+                    self.logger.info(
+                        "Kaggle dataset '%s' is ready (version %d).",
+                        self.dataset_slug,
+                        current_ver,
+                    )
+                else:
+                    self.logger.info("Kaggle dataset '%s' is ready.", self.dataset_slug)
+                return
+
+            if self._clock() >= deadline:
+                self.logger.warning(
+                    "Dataset '%s' readiness wait reached %.0fs (status=%s, version=%s, prev=%s); "
+                    "continuing.",
+                    self.dataset_slug,
+                    timeout_seconds,
+                    status_text or "unknown",
+                    current_ver,
+                    prev_version,
+                )
+                return
+
+            self.logger.info(
+                "Waiting for Kaggle dataset '%s' (status=%s, version=%s, prev=%s)...",
+                self.dataset_slug,
+                status_text or "pending",
+                current_ver,
+                prev_version,
+            )
+            self._sleep(poll_seconds)
+
+    def _fetch_remote_log_tail(self, max_lines: int = 25) -> str:
+        try:
+            _clear_directory_files(self.result_download_path)
+            self.api.kernels_output(self.kernel_slug, path=str(self.result_download_path))
+            log_files = sorted(self.result_download_path.glob("*.log"))
+            if not log_files:
+                return ""
+            lines = log_files[0].read_text(encoding="utf-8", errors="replace").splitlines()
+            return "\n".join(lines[-max_lines:]).strip()
+        except Exception:
+            return ""
 
     def prepare_and_upload_delta(self, delta_df: pd.DataFrame, *, run_date: str) -> Path:
         """Write only (comment_id, body_clean) as ZSTD Parquet and upload to Kaggle."""
@@ -186,10 +287,12 @@ class KaggleAutomator:
         meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
         notes = f"Delta update {run_date} ({len(payload_df)} rows)"
-        if self._dataset_exists():
+        prev_version = self._get_existing_dataset_version()
+        if prev_version is not None:
             self.logger.info(
-                "Updating existing Kaggle dataset '%s' with %d delta rows.",
+                "Updating existing Kaggle dataset '%s' (prev_version=%d) with %d delta rows.",
                 self.dataset_slug,
+                prev_version,
                 len(payload_df),
             )
             self.api.dataset_create_version(
@@ -225,12 +328,7 @@ class KaggleAutomator:
                 else:
                     raise
 
-        if self.post_upload_wait_seconds > 0:
-            self.logger.info(
-                "Waiting %.0fs for Kaggle dataset propagation.",
-                self.post_upload_wait_seconds,
-            )
-            self._sleep(self.post_upload_wait_seconds)
+        self._wait_for_dataset_ready(prev_version=prev_version)
 
         return parquet_path
 
@@ -293,8 +391,19 @@ class KaggleAutomator:
                     return
 
                 if "error" in status_text or "cancel" in status_text:
+                    failure_msg = str(
+                        getattr(response, "failure_message", None)
+                        or getattr(response, "failureMessage", None)
+                        or ""
+                    ).strip()
+                    log_tail = self._fetch_remote_log_tail()
+                    details = [f"status={status_text}"]
+                    if failure_msg:
+                        details.append(f"failure_message={failure_msg}")
+                    if log_tail:
+                        details.append(f"log_tail:\n{log_tail}")
                     raise KaggleExecutionError(
-                        f"Kaggle kernel '{self.kernel_slug}' failed with status: {status_text}"
+                        f"Kaggle kernel '{self.kernel_slug}' failed ({', '.join(details)})"
                     )
 
                 self.logger.info("Kaggle kernel status: %s", status_text)

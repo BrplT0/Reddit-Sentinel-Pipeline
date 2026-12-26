@@ -29,7 +29,8 @@ CMD ["streamlit", "run", "src/dashboard/app.py", "--server.port=8501", "--server
 FROM dashboard AS pipeline
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.3,<2.7" && \
+    pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
