@@ -1,3 +1,6 @@
+.antigravity/
+docs/superpowers/
+
 .venv
 venv/
 ENV/
@@ -12,8 +15,11 @@ env/
 
 __pycache__/
 *.pyc
+.pytest_cache/
+.ruff_cache/
 
 data/
+assets/subreddits.csv
 
 .env
 .env.example

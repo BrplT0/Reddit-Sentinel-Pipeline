@@ -1,20 +1,48 @@
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY requirements-core.txt .
+RUN pip install --no-cache-dir -r requirements-core.txt
 
-RUN pip install --no-cache-dir -r requirements.txt
+FROM base AS test
+
+COPY requirements-dev.txt .
+RUN pip install --no-cache-dir -r requirements-dev.txt
 
 COPY . .
 
-RUN mkdir -p /app/data/dashboard/live
-RUN mkdir -p /app/data/dashboard/time_series
-RUN mkdir -p /app/data/processed/preprocessed_comments
-RUN mkdir -p /app/data/processed/sentiment_scores
-RUN mkdir -p /app/data/raw/subreddits
-RUN mkdir -p /app/data/raw/weekly_scrapings/comments
-RUN mkdir -p /app/data/raw/weekly_scrapings/posts
-RUN mkdir -p /app/data/logs
+CMD ["pytest", "-v"]
 
-CMD [ "python", "main.py" ]
+FROM base AS dashboard
+
+COPY requirements-dashboard.txt .
+RUN pip install --no-cache-dir -r requirements-dashboard.txt
+
+COPY . .
+
+CMD ["streamlit", "run", "src/dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+
+FROM dashboard AS pipeline
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+
+COPY . .
+
+RUN mkdir -p \
+    /app/data/bronze/subreddits \
+    /app/data/bronze/posts \
+    /app/data/bronze/comments \
+    /app/data/silver/comments_clean \
+    /app/data/silver/comments_scored \
+    /app/data/silver/quarantine \
+    /app/data/gold \
+    /app/data/state/checkpoints \
+    /app/data/interchange \
+    /app/data/logs
+
+CMD ["python", "main.py"]
