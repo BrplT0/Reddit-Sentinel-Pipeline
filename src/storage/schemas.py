@@ -55,6 +55,61 @@ BRONZE_COMMENTS_SCHEMA = pa.schema(
     ]
 )
 
+SILVER_COMMENTS_CLEAN_SCHEMA = pa.schema(
+    [
+        ("comment_id", pa.string()),
+        ("post_id", pa.string()),
+        ("parent_id", pa.string()),
+        ("subreddit", pa.string()),
+        ("country", pa.string()),
+        ("author", pa.string()),
+        ("body_raw", pa.string()),
+        ("body_clean", pa.string()),
+        ("comment_score", pa.int64()),
+        ("is_submitter", pa.bool_()),
+        ("created_utc", pa.timestamp("us", tz="UTC")),
+        ("comment_date", pa.date32()),
+        ("cleaned_at_utc", pa.timestamp("us", tz="UTC")),
+    ]
+)
+
+SILVER_COMMENTS_SCORED_SCHEMA = pa.schema(
+    [
+        ("comment_id", pa.string()),
+        ("post_id", pa.string()),
+        ("parent_id", pa.string()),
+        ("subreddit", pa.string()),
+        ("country", pa.string()),
+        ("author", pa.string()),
+        ("body_raw", pa.string()),
+        ("body_clean", pa.string()),
+        ("comment_score", pa.int64()),
+        ("is_submitter", pa.bool_()),
+        ("created_utc", pa.timestamp("us", tz="UTC")),
+        ("comment_date", pa.date32()),
+        ("cleaned_at_utc", pa.timestamp("us", tz="UTC")),
+        ("sentiment_label", pa.string()),
+        ("sentiment_score", pa.float64()),
+        ("polarity", pa.float64()),
+        ("weighted_sentiment", pa.float64()),
+        ("model_name", pa.string()),
+        ("scored_at_utc", pa.timestamp("us", tz="UTC")),
+    ]
+)
+
+SILVER_QUARANTINE_SCHEMA = pa.schema(
+    [
+        ("comment_id", pa.string()),
+        ("post_id", pa.string()),
+        ("subreddit", pa.string()),
+        ("country", pa.string()),
+        ("stage", pa.string()),
+        ("reason", pa.string()),
+        ("raw_payload", pa.string()),
+        ("quarantined_at_utc", pa.timestamp("us", tz="UTC")),
+    ]
+)
+
 
 def empty_dataframe(schema: pa.Schema) -> pd.DataFrame:
     """Create an empty pandas DataFrame matching the given PyArrow schema."""
