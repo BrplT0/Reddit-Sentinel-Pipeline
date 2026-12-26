@@ -12,6 +12,7 @@ assets/subreddits.csv
 data/
 
 # 3. Local Tooling & Planning Files
+AGENTS.md
 .antigravity/
 docs/superpowers/
 

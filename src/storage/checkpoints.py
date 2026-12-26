@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -57,6 +57,10 @@ class CheckpointStore:
     def is_completed(self, stage: str, run_key: str, item_id: str) -> bool:
         return str(item_id) in self._load(stage, run_key)["completed"]
 
+    def get_entry(self, stage: str, run_key: str, item_id: str) -> dict[str, Any] | None:
+        entry = self._load(stage, run_key)["completed"].get(str(item_id))
+        return dict(entry) if isinstance(entry, dict) else None
+
     def mark_completed(
         self,
         stage: str,
@@ -81,6 +85,20 @@ class CheckpointStore:
         timestamp = utc_now().isoformat()
         for item_id in item_ids:
             payload["completed"][str(item_id)] = {"completed_at_utc": timestamp}
+        self._save_atomic(stage, run_key, payload)
+
+    def mark_batch_completed_with_metadata(
+        self,
+        stage: str,
+        run_key: str,
+        items: Mapping[str, dict[str, Any]],
+    ) -> None:
+        payload = self._load(stage, run_key)
+        timestamp = utc_now().isoformat()
+        for item_id, metadata in items.items():
+            entry: dict[str, Any] = {"completed_at_utc": timestamp}
+            entry.update(metadata)
+            payload["completed"][str(item_id)] = entry
         self._save_atomic(stage, run_key, payload)
 
     def clear(self, stage: str, run_key: str) -> None:
