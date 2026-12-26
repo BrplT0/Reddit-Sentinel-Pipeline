@@ -30,8 +30,8 @@ VALID_MODELS: frozenset[str] = frozenset({"roberta", "distilbert"})
 VALID_COMPRESSIONS: frozenset[str] = frozenset({"zstd", "snappy", "gzip", "none"})
 
 MODEL_REGISTRY: dict[str, str] = {
-    "roberta": "cardiffnlp/twitter-xlm-roberta-base-sentiment",
-    "distilbert": "lxyuan/distilbert-base-multilingual-cased-sentiments-student",
+    "roberta": "cardiffnlp/twitter-xlm-roberta-base-sentiment-multilingual",
+    "distilbert": "tabularisai/multilingual-sentiment-analysis",
 }
 
 _REDDIT_PLACEHOLDERS: tuple[str, ...] = (

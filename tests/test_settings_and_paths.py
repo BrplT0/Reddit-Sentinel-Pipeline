@@ -23,11 +23,11 @@ def test_settings_loads_project_config():
 
 
 def test_model_registry_uses_trained_multilingual_distilbert():
+    assert MODEL_REGISTRY["distilbert"] == "tabularisai/multilingual-sentiment-analysis"
     assert (
-        MODEL_REGISTRY["distilbert"]
-        == "lxyuan/distilbert-base-multilingual-cased-sentiments-student"
+        MODEL_REGISTRY["roberta"]
+        == "cardiffnlp/twitter-xlm-roberta-base-sentiment-multilingual"
     )
-    assert MODEL_REGISTRY["roberta"] == "cardiffnlp/twitter-xlm-roberta-base-sentiment"
 
 
 @pytest.mark.parametrize(
