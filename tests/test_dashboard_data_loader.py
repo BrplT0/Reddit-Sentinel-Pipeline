@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
+import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -160,3 +163,26 @@ def test_dashboard_app_has_valid_syntax_and_no_legacy_csv_reads():
     assert "LIVE_DIR" not in source
     assert "TIMESERIES_DIR" not in source
     assert "read_csv" not in source
+
+
+def test_dashboard_app_bootstrap_imports_src_without_pythonpath(tmp_path: Path):
+    app_path = Path(__file__).resolve().parent.parent / "src" / "dashboard" / "app.py"
+    code = (
+        f"import pathlib, sys; "
+        f"p = pathlib.Path({str(app_path)!r}).resolve(); "
+        f"root = p.parents[2]; "
+        f"sys.path.insert(0, str(root)) if str(root) not in sys.path else None; "
+        f"from src.dashboard.data_loader import resolve_gold_dir; "
+        f"print(resolve_gold_dir())"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "gold" in result.stdout.strip()

@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from streamlit.config import get_option
 
-from src.dashboard.data_loader import (
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from src.dashboard.data_loader import (  # noqa: E402
     load_country_daily,
     load_country_snapshot,
     load_subreddit_daily,
@@ -179,6 +186,13 @@ if (
 ):
     df_snapshot = df_snapshot[
         df_snapshot["country"].astype(str).str.strip().str.lower() != "world"
+    ].copy()
+if (
+    not df_daily.empty
+    and (df_daily["country"].astype(str).str.strip().str.lower() != "world").any()
+):
+    df_daily = df_daily[
+        df_daily["country"].astype(str).str.strip().str.lower() != "world"
     ].copy()
 
 latest_comment_date = "N/A"

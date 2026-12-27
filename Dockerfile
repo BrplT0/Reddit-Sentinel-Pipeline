@@ -13,6 +13,8 @@ FROM base AS test
 COPY requirements-dev.txt .
 RUN pip install --no-cache-dir -r requirements-dev.txt
 
+ENV PYTHONPATH=/app
+
 COPY . .
 
 CMD ["pytest", "-v"]
@@ -24,6 +26,8 @@ RUN pip install --no-cache-dir -r requirements-dashboard.txt
 
 FROM dashboard-deps AS dashboard
 
+ENV PYTHONPATH=/app
+
 COPY . .
 
 CMD ["streamlit", "run", "src/dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
@@ -33,6 +37,8 @@ FROM dashboard-deps AS pipeline
 COPY requirements.txt .
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.3,<2.7" && \
     pip install --no-cache-dir -r requirements.txt
+
+ENV PYTHONPATH=/app
 
 COPY . .
 
