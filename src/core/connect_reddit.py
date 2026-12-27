@@ -17,6 +17,7 @@ def connect_reddit(logger: logging.Logger, ratelimit_seconds: int = 300) -> praw
         client_secret=creds.client_secret,
         user_agent=creds.user_agent,
         ratelimit_seconds=ratelimit_seconds,
+        check_for_updates=False,
     )
     logger.info("Connected to Reddit API.")
     return reddit

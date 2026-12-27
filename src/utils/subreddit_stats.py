@@ -30,7 +30,7 @@ def count_comments(
 
     def _count_once() -> int:
         total = 0
-        for submission in sub.new(limit=None):
+        for submission in sub.new(limit=100):
             created = from_unix_utc(submission.created_utc)
             if created < cutoff_utc:
                 break

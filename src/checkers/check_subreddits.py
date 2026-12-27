@@ -16,7 +16,11 @@ from src.core.paths import DataPaths, resolve_subreddits_csv
 from src.core.retry import call_with_retry
 from src.core.settings import Settings
 from src.core.timeutils import utc_now
-from src.storage.parquet_io import read_parquet_file, write_partitioned_parquet
+from src.storage.parquet_io import (
+    atomic_write_parquet,
+    read_parquet_file,
+    write_partitioned_parquet,
+)
 from src.storage.schemas import SUBREDDIT_CATALOG_SCHEMA, empty_dataframe
 from src.utils.subreddit_stats import count_comments
 
@@ -63,8 +67,17 @@ def validate_subreddits(
     cache_map = _load_cache_map(paths)
     results: list[dict[str, Any]] = []
     cache_hits = 0
+    api_checks = 0
+    total_subs = len(target_df)
 
-    for row in target_df.to_dict(orient="records"):
+    logger.info(
+        "Validating %d subreddits for category '%s' (cache_ttl=%dd)...",
+        total_subs,
+        settings.category,
+        settings.subreddit_cache_ttl_days,
+    )
+
+    for idx, row in enumerate(target_df.to_dict(orient="records"), start=1):
         raw_sub = row.get("subreddit")
         country = str(row.get("country") or "").strip()
         category = str(row.get("category") or "").strip().lower()
@@ -141,6 +154,8 @@ def validate_subreddits(
         def _probe_subreddit(name: str = sub_name) -> tuple[Any, int, bool]:
             sub = reddit.subreddit(name)
             subscriber_count = int(getattr(sub, "subscribers", 0) or 0)
+            if subscriber_count < settings.sub_approve_point:
+                return sub, subscriber_count, subscriber_count > 0
             first_post = next(iter(sub.new(limit=1)), None)
             return sub, subscriber_count, first_post is not None
 
@@ -198,13 +213,31 @@ def validate_subreddits(
         }
         results.append(record)
         cache_map[cache_key] = record
+        api_checks += 1
+        logger.info(
+            "[%d/%d] Checked r/%s (%s): subscribers=%s, comments_7d=%d -> %s",
+            idx,
+            total_subs,
+            sub_name,
+            country,
+            f"{subscribers:,}",
+            comments_count,
+            "APPROVED" if approved else "skipped",
+        )
+        if api_checks % 25 == 0:
+            partial_cache_df = pd.DataFrame(list(cache_map.values()))
+            atomic_write_parquet(
+                partial_cache_df,
+                paths.subreddit_cache,
+                compression=settings.parquet_compression,
+                schema=SUBREDDIT_CATALOG_SCHEMA,
+            )
 
     validated_df = pd.DataFrame(results) if results else empty_dataframe(SUBREDDIT_CATALOG_SCHEMA)
 
     # Persist global TTL cache preserving other categories.
     cache_rows = list(cache_map.values())
     cache_df = pd.DataFrame(cache_rows) if cache_rows else empty_dataframe(SUBREDDIT_CATALOG_SCHEMA)
-    from src.storage.parquet_io import atomic_write_parquet
 
     atomic_write_parquet(
         cache_df,
