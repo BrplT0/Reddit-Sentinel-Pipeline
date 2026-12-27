@@ -25,6 +25,12 @@ def test_subreddits_template_has_full_global_catalog():
     assert europe_map["turkey"] == "Turkey"
     assert europe_map["suomi"] == "Finland"
     assert europe_map["unitedkingdom"] == "United Kingdom"
+    assert europe_map["AskARussian"] == "Russia"
+
+    all_map = {row["subreddit"]: row["country"] for row in rows}
+    assert all_map["AskAnAmerican"] == "United States"
+    assert all_map["brasil"] == "Brazil"
+    assert all_map["vzla"] == "Venezuela"
 
     seen: set[tuple[str, str]] = set()
     for row in rows:

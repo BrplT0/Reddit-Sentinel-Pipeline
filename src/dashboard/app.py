@@ -53,6 +53,9 @@ st.markdown(
         font-weight: 800;
         font-size: 2.8rem !important;
         padding-bottom: 0.5rem;
+    }
+
+    .title-gradient {
         background: linear-gradient(120deg, #1f77b4, #2ca02c);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
@@ -215,7 +218,10 @@ with st.sidebar:
 
 col1, col2 = st.columns([3, 1])
 with col1:
-    st.title("🌍 Reddit Happiness Index")
+    st.markdown(
+        '<h1>🌍 <span class="title-gradient">Reddit Happiness Index</span></h1>',
+        unsafe_allow_html=True,
+    )
     st.markdown(
         '<p class="subtitle">'
         "Multilingual sentiment analysis across countries backed by Gold Parquet & DuckDB"
@@ -367,6 +373,14 @@ with tab2:
         st.markdown(f"#### 🏆 Top {show_top} Happiest Countries")
         top_countries = df_filtered.nlargest(show_top, "happiness_value")
 
+        top_min = min(0.0, float(top_countries["happiness_value"].min()))
+        top_max = max(0.0, float(top_countries["happiness_value"].max()))
+        top_span = max(top_max - top_min, 0.1)
+        top_x_range = [
+            top_min - (0.24 * top_span if top_min < 0 else 0.04 * top_span),
+            top_max + (0.24 * top_span if top_max >= 0 else 0.04 * top_span),
+        ]
+
         fig_top = go.Figure()
         fig_top.add_trace(
             go.Bar(
@@ -381,6 +395,7 @@ with tab2:
                 ),
                 text=top_countries["happiness_value"].round(3),
                 textposition="outside",
+                cliponaxis=False,
                 hovertemplate=(
                     "<b>%{y}</b><br>Score: %{x:.3f}<br>Comments: %{customdata:,}<extra></extra>"
                 ),
@@ -390,8 +405,13 @@ with tab2:
         fig_top.update_layout(
             template=plotly_template,
             height=400,
-            margin=dict(l=0, r=40, t=20, b=0),
-            xaxis_title="Happiness Score",
+            margin=dict(l=15, r=25, t=20, b=0),
+            xaxis=dict(
+                title="Happiness Score",
+                range=top_x_range,
+                zeroline=True,
+                zerolinecolor=grid_color,
+            ),
             yaxis=dict(autorange="reversed"),
             paper_bgcolor=bg_color,
             plot_bgcolor=bg_color,
@@ -404,6 +424,14 @@ with tab2:
         st.markdown(f"#### 📉 Bottom {show_top} Countries")
         bottom_countries = df_filtered.nsmallest(show_top, "happiness_value")
 
+        bot_min = min(0.0, float(bottom_countries["happiness_value"].min()))
+        bot_max = max(0.0, float(bottom_countries["happiness_value"].max()))
+        bot_span = max(bot_max - bot_min, 0.1)
+        bot_x_range = [
+            bot_min - (0.24 * bot_span if bot_min <= 0 else 0.04 * bot_span),
+            bot_max + (0.24 * bot_span if bot_max > 0 else 0.04 * bot_span),
+        ]
+
         fig_bottom = go.Figure()
         fig_bottom.add_trace(
             go.Bar(
@@ -413,11 +441,12 @@ with tab2:
                 customdata=bottom_countries["comment_count"],
                 marker=dict(
                     color=bottom_countries["happiness_value"],
-                    colorscale="Reds",
+                    colorscale="Reds_r",
                     showscale=False,
                 ),
                 text=bottom_countries["happiness_value"].round(3),
                 textposition="outside",
+                cliponaxis=False,
                 hovertemplate=(
                     "<b>%{y}</b><br>Score: %{x:.3f}<br>Comments: %{customdata:,}<extra></extra>"
                 ),
@@ -427,8 +456,13 @@ with tab2:
         fig_bottom.update_layout(
             template=plotly_template,
             height=400,
-            margin=dict(l=0, r=40, t=20, b=0),
-            xaxis_title="Happiness Score",
+            margin=dict(l=15, r=25, t=20, b=0),
+            xaxis=dict(
+                title="Happiness Score",
+                range=bot_x_range,
+                zeroline=True,
+                zerolinecolor=grid_color,
+            ),
             yaxis=dict(autorange="reversed"),
             paper_bgcolor=bg_color,
             plot_bgcolor=bg_color,
@@ -474,8 +508,16 @@ with tab2:
             )
             if col in df_subreddit_daily.columns
         ]
+        df_sub_display = df_subreddit_daily[display_cols].head(50).copy()
+        if "comment_date" in df_sub_display.columns:
+            df_sub_display["comment_date"] = pd.to_datetime(
+                df_sub_display["comment_date"]
+            ).dt.strftime("%Y-%m-%d")
+        for float_col in ("happiness_value", "positive_ratio", "neutral_ratio", "negative_ratio"):
+            if float_col in df_sub_display.columns:
+                df_sub_display[float_col] = df_sub_display[float_col].astype(float).round(4)
         st.dataframe(
-            df_subreddit_daily[display_cols].head(50),
+            df_sub_display,
             width="stretch",
             hide_index=True,
         )

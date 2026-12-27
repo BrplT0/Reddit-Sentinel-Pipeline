@@ -20,7 +20,7 @@ def test_settings_loads_project_config():
     assert settings.device_type == "modal_auto"
     assert settings.model_name == "roberta"
     assert settings.sub_approve_point == 20000
-    assert settings.comment_approve_point == 250
+    assert settings.comment_approve_point == 100
     assert settings.post_limit == 25
     assert settings.post_comment_approve_limit == 15
     assert settings.praw_replace_more_limit == 0
