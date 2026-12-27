@@ -12,9 +12,11 @@ import pandas as pd
 from src.dashboard.data_loader import (
     load_country_daily,
     load_country_snapshot,
+    load_dataset_summary,
     load_subreddit_daily,
     query_country_daily,
     query_country_snapshot,
+    query_dataset_summary,
     query_subreddit_daily,
 )
 from src.storage.parquet_io import atomic_write_parquet
@@ -142,6 +144,38 @@ def test_dashboard_data_loader_filters_gold_parquet(tmp_path: Path):
 
     sub_min10 = load_subreddit_daily(gold_dir.as_posix(), min_comments=10)
     assert sub_min10["subreddit"].tolist() == ["turkey"]
+
+    summary = load_dataset_summary(gold_dir.as_posix())
+    assert summary["total_scored_comments"] == 53
+    assert summary["latest_day_comments"] == 53
+    assert summary["latest_pull_raw_comments"] is None
+    assert summary["latest_pull_clean_comments"] is None
+
+
+def test_dashboard_dataset_summary_reads_bronze_and_silver_metadata(tmp_path: Path):
+    gold_dir = tmp_path / "gold"
+    _write_gold_fixtures(gold_dir)
+
+    bronze_part = tmp_path / "bronze" / "comments" / "date=2026-12-26"
+    bronze_part.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"comment_id": ["c1", "c2", "c3", "c4"]}).to_parquet(
+        bronze_part / "part.parquet", index=False
+    )
+
+    silver_part = tmp_path / "silver" / "comments_clean" / "date=2026-12-26"
+    silver_part.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"comment_id": ["c1", "c2", "c3"]}).to_parquet(
+        silver_part / "part.parquet", index=False
+    )
+
+    summary = query_dataset_summary(gold_dir)
+    assert summary["total_scored_comments"] == 53
+    assert summary["latest_day_comments"] == 53
+    assert summary["latest_pull_date"] == "2026-12-26"
+    assert summary["latest_pull_raw_comments"] == 4
+    assert summary["total_scraped_comments"] == 4
+    assert summary["latest_pull_clean_comments"] == 3
+    assert summary["total_clean_comments"] == 3
 
 
 def test_dashboard_data_loader_missing_dir_returns_empty_typed_frames(tmp_path: Path):

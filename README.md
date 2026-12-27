@@ -45,34 +45,52 @@ A cost-efficient Medallion data pipeline that collects global Reddit discussions
 
 ## Benchmark & Execution Timing
 
-Full from-scratch run target: **~500,000 comments** across global country subreddits using `config/config.ini` defaults and **Modal T4 (FP16)** serverless GPU scoring.
+Full from-scratch run measured across **141 approved country subreddits** over a 30-day lookback window using `config/config.ini` defaults and **Modal Tesla T4 (FP16)** serverless GPU scoring (`cardiffnlp/twitter-xlm-roberta-base-sentiment-multilingual`, `batch_size=128`).
 
 | Stage | Volume | Duration | Notes |
 |-------|--------|----------|-------|
-| **Bronze — Subreddit Validation** | `TBD` subreddits (`TBD` approved) | `TBD min` | Reddit API + 7-day Parquet cache |
-| **Bronze — Post Scraping** | `TBD` posts (`TBD` approved) | `TBD min` | `post_limit=250`, `comment_max_days=30` |
-| **Bronze — Comment Scraping** | `TBD` raw comments | `TBD min` | `comment_link_limit=0`, incremental Parquet flushes |
-| **Silver — Clean & DQ Filter** | `TBD` valid / `TBD` quarantined | `TBD min` | URL/HTML strip, bot & length filter |
-| **Silver — Sentiment Scoring** | `TBD` comments (`Modal T4 FP16`) | `TBD min` | Warm multi-chunk GPU session (`max_delta_rows_per_run=550000`) |
-| **Gold — DuckDB Aggregation** | `TBD` comments -> `TBD` countries | `TBD min` | Atomic ZSTD Parquet swap |
-| **Total Pipeline Duration** | **`TBD` comments** | **`TBD min`** | Estimated cost: `TBD` |
+| **Bronze — Subreddit Validation** | 187 checked (**141 approved**, 0 cached) | **5m 17.6s** | Cold Reddit API check (cached for 7 days afterward) |
+| **Bronze — Post Scraping** | 29,416 posts (**14,067 approved**) | **9m 42.2s** | `post_limit=250`, `comment_max_days=30` |
+| **Bronze — Comment Scraping** | **757,440 raw comments** | **145m 50.3s** | `comment_link_limit=0`, incremental 25-post Parquet flushes |
+| **Silver — Clean & DQ Filter** | **710,977 valid** / 46,463 quarantined | **1m 07.9s** | URL/HTML strip, bot & `[deleted]` filter, `comment_id` dedupe |
+| **Silver — Sentiment Scoring** | **550,000 comments** (`Modal T4 FP16`) | **39m 34.9s** | Warm multi-chunk GPU session (~231 comments/sec, `0ms` warm starts) |
+| **Gold — DuckDB Aggregation** | **550,000 comments -> 141 countries** | **0m 01.4s** | Pure in-memory DuckDB SQL + atomic ZSTD Parquet swap |
+| **Total Pipeline Duration** | **757,440 raw -> 550,000 scored** | **201m 34.3s** | Follow-up delta run scored remaining **160,977** clean comments (**710,977 total**, **2,526 daily rows**) |
 
 ```text
-================================================================
-PIPELINE EXECUTION SUMMARY [stage=all, date=YYYY-MM-DD]
-----------------------------------------------------------------
-[Bronze] Subreddit Validation :   TBDm TBDs  (TBD approved, TBD cached)
-[Bronze] Post Scraping        :   TBDm TBDs  (TBD posts, TBD approved)
-[Bronze] Comment Scraping     :   TBDm TBDs  (TBD new comments, TBD skipped posts)
-[Bronze] Total                :   TBDm TBDs
-[Silver] Clean & DQ Filter    :   TBDm TBDs  (TBD valid, TBD quarantined)
-[Silver] Sentiment Scoring    :   TBDm TBDs  (TBD scored via modal)
-[Silver] Total                :   TBDm TBDs
-[Gold]   DuckDB Aggregation   :   TBDm TBDs  (TBD comments -> TBD countries)
-----------------------------------------------------------------
-TOTAL PIPELINE DURATION       :   TBDm TBDs
-================================================================
+======================================================================
+PIPELINE EXECUTION SUMMARY [stage=all, date=2026-12-27]
+----------------------------------------------------------------------
+[Bronze] Subreddit Validation :   5m 17.6s  (141 approved, 0 cached)
+[Bronze] Post Scraping        :   9m 42.2s  (29,416 posts, 14,067 approved)
+[Bronze] Comment Scraping     : 145m 50.3s  (757,440 new comments, 0 skipped posts)
+[Bronze] Total                : 160m 50.1s
+[Silver] Clean & DQ Filter    :   1m 07.9s  (710,977 valid, 46,463 quarantined)
+[Silver] Sentiment Scoring    :  39m 34.9s  (550,000 scored via modal)
+[Silver] Total                :  40m 42.8s
+[Gold]   DuckDB Aggregation   :   0m 01.4s  (550,000 comments -> 141 countries)
+----------------------------------------------------------------------
+TOTAL PIPELINE DURATION       : 201m 34.3s
+======================================================================
 ```
+
+### Live Execution & Modal Serverless GPU Telemetry
+
+![Pipeline Execution Summary](docs/images/pipeline_execution_summary.png)
+
+*End-of-run stage timing breakdown for the 757,440-comment global ingestion and 550,000-comment Modal T4 scoring pass.*
+
+![Modal T4 Warm Model Reuse](docs/images/modal_warm_reuse.png)
+
+*Single warm Tesla T4 container (`fp16`) reusing the cached XLM-RoBERTa model across consecutive 25,000-row chunks without cold-start reloads.*
+
+![Modal GPU Function Telemetry](docs/images/modal_gpu_dashboard.png)
+
+*Modal serverless dashboard showing single-GPU T4 utilization and `0ms` warm container start latency across sequential chunk calls.*
+
+![Incremental Delta Resume](docs/images/pipeline_delta_resume.png)
+
+*Incremental follow-up run skipping all 14,067 already-scraped posts via checkpoints and sending only the remaining **160,977** unscored Silver comments (7 chunks) to Modal T4 via DuckDB `ANTI JOIN`.*
 
 ---
 
@@ -110,7 +128,7 @@ All Parquet writes are **atomic** (`.<name>.<uuid>.tmp` + `os.replace`) with **Z
 ### Methodology Note
 
 - Each comment receives a sentiment bucket (`NEGATIVE`, `NEUTRAL`, `POSITIVE`), polarity, and model confidence score. `weighted_sentiment = polarity * confidence` lies in `[-1, 1]`.
-- National and news subreddit `hot` feeds are heavily skewed toward political, economic, and current-events discussions, while neutral comments contribute `0.0`. As a result, the global country average naturally centers below `0.0` (around `-0.27` in the live 125-country snapshot), reflecting expected social-media discourse dynamics rather than a scoring defect.
+- National and news subreddit `hot` feeds are heavily skewed toward political, economic, and current-events discussions, while neutral comments contribute `0.0`. As a result, the global country average naturally centers below `0.0` (around `-0.23` across the 141-country / 710,977-comment dataset), reflecting expected social-media discourse dynamics rather than a scoring defect.
 
 ---
 
@@ -122,7 +140,7 @@ All Parquet writes are **atomic** (`.<name>.<uuid>.tmp` + `os.replace`) with **Z
 | `distilbert` | `tabularisai/multilingual-sentiment-analysis` | 5-class (`[-1, -0.5, 0, 0.5, 1]`) | Faster / lighter footprint |
 
 Scoring backend (`[analysis].device_type` in `config/config.ini`):
-- `modal_auto` (default): runs **Modal serverless T4 GPU** scoring with **FP16** acceleration, zero queue time, ephemeral containers (`scaledown_window=2`), warm multi-chunk model reuse (`_CLASSIFIER_CACHE`), and a persistent Hugging Face cache Volume (`reddit-sentinel-hf-cache`). A full global run (~55k comments) costs roughly **$0.03–$0.04** on Modal T4. Falls back to local CPU when delta rows `< modal.min_rows_fallback_cpu` (default `100`) and `torch` is installed.
+- `modal_auto` (default): runs **Modal serverless T4 GPU** scoring with **FP16** acceleration, zero queue time, ephemeral containers (`scaledown_window=2`), warm multi-chunk model reuse (`_CLASSIFIER_CACHE`), and a persistent Hugging Face cache Volume (`reddit-sentinel-hf-cache`). Sustained throughput is ~231 comments/sec on a single Tesla T4 (550,000 comments in ~39.5 min). Falls back to local CPU when delta rows `< modal.min_rows_fallback_cpu` (default `100`) and `torch` is installed.
 - `modal`: always runs on Modal serverless GPU (`T4` / `L4` / `A10G` / `A100`).
 - `kaggle_auto`: legacy backend that uploads only unscored `(comment_id, body_clean)` rows in ZSTD `delta_comments.parquet` to a Kaggle GPU kernel. Falls back to local CPU below `kaggle.min_rows_fallback_cpu` (default `100`).
 - `gpu`: runs local CUDA GPU inference with FP16 (`torch.float16`).

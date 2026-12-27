@@ -5,6 +5,7 @@ from typing import Any
 
 import duckdb
 import pandas as pd
+import pyarrow.parquet as pq
 
 from src.core.paths import PROJECT_ROOT, DataPaths
 from src.core.settings import Settings
@@ -148,3 +149,85 @@ def load_subreddit_daily(
 ) -> pd.DataFrame:
     """Cached wrapper around query_subreddit_daily (TTL 300s)."""
     return query_subreddit_daily(gold_dir, min_comments=min_comments, country=country)
+
+
+def _count_partitioned_parquet_rows(root_dir: Path) -> tuple[int | None, str | None, int | None]:
+    """Return (total_rows, latest_partition_date, latest_partition_rows) via Parquet footers."""
+    if not root_dir.exists():
+        return None, None, None
+
+    files = sorted(root_dir.glob("date=*/*.parquet"))
+    if not files:
+        return None, None, None
+
+    per_date: dict[str, int] = {}
+    total_rows = 0
+    for parquet_file in files:
+        if parquet_file.name.startswith("."):
+            continue
+        try:
+            num_rows = int(pq.read_metadata(parquet_file).num_rows)
+        except Exception:
+            continue
+        part_name = parquet_file.parent.name
+        part_date = part_name.split("=", 1)[1] if "=" in part_name else part_name
+        per_date[part_date] = per_date.get(part_date, 0) + num_rows
+        total_rows += num_rows
+
+    if not per_date:
+        return None, None, None
+
+    latest_date = max(per_date)
+    return total_rows, latest_date, per_date[latest_date]
+
+
+def query_dataset_summary(gold_dir: Path | str | None = None) -> dict[str, Any]:
+    """Return lightweight all-time and latest-pull dataset counts for the dashboard."""
+    resolved_gold = resolve_gold_dir(gold_dir)
+    data_root = resolved_gold.parent
+
+    daily_path = resolved_gold / "country_daily_sentiment.parquet"
+    snap_path = resolved_gold / "country_latest_snapshot.parquet"
+
+    total_scored_comments = 0
+    latest_day_comments = 0
+
+    con = duckdb.connect(":memory:")
+    try:
+        if daily_path.exists():
+            row = con.execute(
+                "SELECT COALESCE(SUM(comment_count), 0) FROM read_parquet(?)",
+                [daily_path.as_posix()],
+            ).fetchone()
+            total_scored_comments = int(row[0]) if row and row[0] is not None else 0
+        if snap_path.exists():
+            row = con.execute(
+                "SELECT COALESCE(SUM(comment_count), 0) FROM read_parquet(?)",
+                [snap_path.as_posix()],
+            ).fetchone()
+            latest_day_comments = int(row[0]) if row and row[0] is not None else 0
+    finally:
+        con.close()
+
+    bronze_total, bronze_latest_date, bronze_latest_rows = _count_partitioned_parquet_rows(
+        data_root / "bronze" / "comments"
+    )
+    silver_total, silver_latest_date, silver_latest_rows = _count_partitioned_parquet_rows(
+        data_root / "silver" / "comments_clean"
+    )
+
+    return {
+        "total_scored_comments": total_scored_comments,
+        "latest_day_comments": latest_day_comments,
+        "latest_pull_date": bronze_latest_date or silver_latest_date,
+        "latest_pull_raw_comments": bronze_latest_rows,
+        "total_scraped_comments": bronze_total,
+        "latest_pull_clean_comments": silver_latest_rows,
+        "total_clean_comments": silver_total,
+    }
+
+
+@_cache_data_ttl(ttl=300)
+def load_dataset_summary(gold_dir: str | None = None) -> dict[str, Any]:
+    """Cached wrapper around query_dataset_summary (TTL 300s)."""
+    return query_dataset_summary(gold_dir)

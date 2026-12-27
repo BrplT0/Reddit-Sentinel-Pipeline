@@ -16,6 +16,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from src.dashboard.data_loader import (  # noqa: E402
     load_country_daily,
     load_country_snapshot,
+    load_dataset_summary,
     load_subreddit_daily,
     resolve_gold_dir,
 )
@@ -175,6 +176,7 @@ df_snapshot_all = load_country_snapshot(gold_dir_str, min_comments=1)
 df_snapshot = load_country_snapshot(gold_dir_str, min_comments=min_comments)
 df_daily = load_country_daily(gold_dir_str, min_comments=min_comments)
 df_subreddit_daily = load_subreddit_daily(gold_dir_str, min_comments=min_comments)
+dataset_summary = load_dataset_summary(gold_dir_str)
 
 if (
     not df_snapshot_all.empty
@@ -209,12 +211,33 @@ if not df_snapshot_all.empty:
         if pd.notna(updated_val):
             last_updated_str = updated_val.strftime("%Y-%m-%d %H:%M UTC")
 
+total_scored_all_time = int(dataset_summary.get("total_scored_comments", 0))
+latest_day_all_comments = int(dataset_summary.get("latest_day_comments", 0))
+latest_pull_date = dataset_summary.get("latest_pull_date")
+latest_pull_raw = dataset_summary.get("latest_pull_raw_comments")
+latest_pull_clean = dataset_summary.get("latest_pull_clean_comments")
+total_scraped_all_time = dataset_summary.get("total_scraped_comments")
+
 with st.sidebar:
     st.divider()
-    st.caption(f"📅 Latest comment date: {latest_comment_date}")
-    st.caption(f"🕒 Gold refreshed: {last_updated_str}")
+    st.subheader("📦 Dataset Overview")
+    st.caption(f"🕒 Last refresh: {last_updated_str}")
+    st.caption(f"📅 Latest data date: {latest_comment_date}")
+    st.caption(f"💬 Latest day comments: {latest_day_all_comments:,}")
+    st.caption(f"📊 Total scored (all-time): {total_scored_all_time:,}")
+    if latest_pull_raw is not None:
+        pull_label = f" ({latest_pull_date})" if latest_pull_date else ""
+        st.caption(f"📥 Last pull scraped{pull_label}: {int(latest_pull_raw):,}")
+    if latest_pull_clean is not None:
+        st.caption(f"🧹 Last pull clean: {int(latest_pull_clean):,}")
+    if (
+        total_scraped_all_time is not None
+        and latest_pull_raw is not None
+        and int(total_scraped_all_time) > int(latest_pull_raw)
+    ):
+        st.caption(f"🗄️ All-time scraped: {int(total_scraped_all_time):,}")
     st.caption(f"🌍 Tracked countries: {len(df_snapshot_all)}")
-    st.caption(f"📈 Daily data points: {len(df_daily)}")
+    st.caption(f"📈 Daily data points: {len(df_daily):,}")
 
 col1, col2 = st.columns([3, 1])
 with col1:
@@ -282,10 +305,18 @@ with col3:
 
 with col4:
     total_comments = int(df_filtered["comment_count"].sum())
+    if total_scored_all_time > 0:
+        comments_delta = (
+            f"All-time: {total_scored_all_time:,} scored"
+            if min_comments == 1
+            else f"All-time: {total_scored_all_time:,} • min ≥ {min_comments}"
+        )
+    else:
+        comments_delta = f"min_comments ≥ {min_comments}"
     st.metric(
-        label="💬 Total Comments",
+        label="💬 Latest Day Comments",
         value=f"{total_comments:,}",
-        delta=f"min_comments ≥ {min_comments}",
+        delta=comments_delta,
     )
 
 st.divider()
