@@ -41,7 +41,9 @@ from src.core.settings import (  # noqa: E402
     RedditCredentials,
     Settings,
 )
+from src.dashboard.data_loader import query_country_snapshot, query_subreddit_daily  # noqa: E402
 from src.pipeline.bronze import run_bronze_stage  # noqa: E402
+from src.pipeline.gold import run_gold_stage  # noqa: E402
 from src.pipeline.silver import run_silver_clean_stage, run_silver_score_stage  # noqa: E402
 from src.storage.duckdb_store import parquet_glob, query_dataset  # noqa: E402
 from src.storage.parquet_io import atomic_write_parquet, read_parquet_file  # noqa: E402
@@ -238,7 +240,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-score-rows",
         type=int,
         default=None,
-        help="Cap cleaned rows sent to scoring (defaults to 40 for cpu, 0=unlimited for kaggle).",
+        help=(
+            "Cap cleaned rows sent to scoring "
+            "(defaults to 40 for cpu, 50 for kaggle; 0=unlimited)."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -253,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     backend_mode: str = args.backend
     model_name: str = args.model
     effective_max_rows = (
-        (40 if backend_mode == "cpu" else 0)
+        (40 if backend_mode == "cpu" else 50)
         if args.max_score_rows is None
         else max(0, int(args.max_score_rows))
     )
@@ -317,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory(prefix="sentinel_silver_smoke_") as tmp_dir:
             paths = DataPaths.from_root(Path(tmp_dir))
 
-            print("=== [1/4] Bronze Live Scrape ===")
+            print("=== [1/5] Bronze Live Scrape ===")
             t1 = time.monotonic()
             bronze = run_bronze_stage(
                 reddit=reddit,
@@ -335,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             if bronze.new_comments == 0:
                 raise AssertionError("Bronze scraped 0 live comments.")
 
-            print("\n=== [2/4] Silver Clean & Data Quality ===")
+            print("\n=== [2/5] Silver Clean & Data Quality ===")
             t2 = time.monotonic()
             clean = run_silver_clean_stage(
                 logger=logger,
@@ -364,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
 
             mode_title = "Local CPU" if backend_mode == "cpu" else "Live Kaggle GPU"
-            print(f"\n=== [3/4] Silver Score via {mode_title} ===")
+            print(f"\n=== [3/5] Silver Score via {mode_title} ===")
             t3 = time.monotonic()
 
             automator: KaggleAutomator | None = None
@@ -414,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             _print_scored_summary(paths)
 
-            print("\n=== [4/4] Incremental Delta No-Op Check ===")
+            print("\n=== [4/5] Incremental Delta No-Op Check ===")
             noop = run_silver_score_stage(
                 logger=logger,
                 settings=settings,
@@ -427,6 +432,39 @@ def main(argv: list[str] | None = None) -> int:
                 raise AssertionError(
                     f"Expected noop on second run, got backend={noop.backend_used}, "
                     f"delta={noop.delta_candidates}"
+                )
+
+            print("\n=== [5/5] Gold DuckDB Aggregation & Dashboard Loader ===")
+            t5 = time.monotonic()
+            gold = run_gold_stage(
+                logger=logger,
+                settings=settings,
+                paths=paths,
+                run_date="2026-12-27",
+            )
+            print(
+                f"Gold OK [{time.monotonic() - t5:.1f}s]: "
+                f"scored_input={gold.scored_comments_input}, "
+                f"country_daily={gold.country_daily_rows}, "
+                f"country_snapshot={gold.country_snapshot_rows}, "
+                f"subreddit_daily={gold.subreddit_daily_rows}"
+            )
+            if gold.country_daily_rows == 0 or gold.country_snapshot_rows == 0:
+                raise AssertionError("Gold stage produced empty daily or snapshot tables.")
+
+            snap_df = query_country_snapshot(paths.gold_dir, min_comments=1)
+            sub_df = query_subreddit_daily(paths.gold_dir, min_comments=1)
+            print(
+                f"Dashboard Loader OK: snapshot_rows={len(snap_df)}, "
+                f"subreddit_rows={len(sub_df)}"
+            )
+            for row in snap_df.itertuples(index=False):
+                print(
+                    f"  {row.country} ({row.comment_date}): "
+                    f"happiness={float(row.happiness_value):+.3f}, "
+                    f"comments={int(row.comment_count)}, "
+                    f"pos/neu/neg={float(row.positive_ratio):.1%}/"
+                    f"{float(row.neutral_ratio):.1%}/{float(row.negative_ratio):.1%}"
                 )
 
     except Exception as exc:

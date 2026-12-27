@@ -242,3 +242,64 @@ def test_wait_for_dataset_ready_and_kernel_failure_diagnostics(tmp_path: Path):
     msg = str(exc_info.value)
     assert "OOM in remote script" in msg
     assert "FATAL: remote boom" in msg
+
+
+def test_dataset_create_new_http200_already_exists_falls_back_to_version(tmp_path: Path):
+    class ExistingRespFakeApi(FakeKaggleApi):
+        def dataset_create_new(
+            self,
+            folder: str,
+            convert_to_csv: bool = False,
+            dir_mode: str = "zip",
+        ):
+            self.created_new += 1
+            return SimpleNamespace(error="Dataset already exists", status="error")
+
+    api = ExistingRespFakeApi(existing_refs=[])
+    automator = _make_automator(tmp_path, api)
+    df = pd.DataFrame({"comment_id": ["c1"], "body_clean": ["Hello world!"]})
+    automator.prepare_and_upload_delta(df, run_date="2026-12-27")
+    assert api.created_new == 1
+    assert api.created_version == 1
+
+
+def test_kernels_push_retries_invalid_dataset_source_and_fails_on_permanent_error(tmp_path: Path):
+    class PushRespFakeApi(FakeKaggleApi):
+        def __init__(self, responses):
+            super().__init__(existing_refs=["demo_user/reddit-sentiment-data"])
+            self._responses = list(responses)
+
+        def kernels_push(self, folder: str):
+            self.pushed_dirs.append(folder)
+            return self._responses.pop(0)
+
+    retry_api = PushRespFakeApi(
+        [
+            SimpleNamespace(
+                error="",
+                invalid_dataset_sources=["demo_user/reddit-sentiment-data"],
+                version_number=0,
+            ),
+            SimpleNamespace(error="", invalid_dataset_sources=[], version_number=2),
+        ]
+    )
+    automator = _make_automator(tmp_path, retry_api)
+    automator.push_and_run_kernel(
+        model_id="cardiffnlp/twitter-xlm-roberta-base-sentiment-multilingual"
+    )
+    assert len(retry_api.pushed_dirs) == 2
+
+    perm_api = PushRespFakeApi(
+        [
+            SimpleNamespace(
+                error="Phone verification required for GPU",
+                invalid_dataset_sources=[],
+                version_number=0,
+            )
+        ]
+    )
+    with pytest.raises(KaggleExecutionError, match="Phone verification required for GPU"):
+        _make_automator(tmp_path, perm_api).push_and_run_kernel(
+            model_id="cardiffnlp/twitter-xlm-roberta-base-sentiment-multilingual"
+        )
+    assert len(perm_api.pushed_dirs) == 1

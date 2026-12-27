@@ -85,6 +85,16 @@ def _extract_http_status(exc: Exception) -> int | None:
     return None
 
 
+def _extract_dataset_response_error(resp: Any) -> str:
+    err = str(getattr(resp, "error", "") or "").strip()
+    if err:
+        return err
+    status = str(getattr(resp, "status", "") or "").strip().lower()
+    if status == "error":
+        return "status=error"
+    return ""
+
+
 def _clear_directory_files(directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     for child in directory.iterdir():
@@ -295,12 +305,17 @@ class KaggleAutomator:
                 prev_version,
                 len(payload_df),
             )
-            self.api.dataset_create_version(
+            resp = self.api.dataset_create_version(
                 folder=str(self.dataset_upload_path),
                 version_notes=notes,
                 convert_to_csv=False,
                 dir_mode="zip",
             )
+            ver_err = _extract_dataset_response_error(resp)
+            if ver_err:
+                raise KaggleExecutionError(
+                    f"Kaggle dataset version upload failed for '{self.dataset_slug}': {ver_err}"
+                )
         else:
             try:
                 self.logger.info(
@@ -308,23 +323,55 @@ class KaggleAutomator:
                     self.dataset_slug,
                     len(payload_df),
                 )
-                self.api.dataset_create_new(
+                resp = self.api.dataset_create_new(
                     folder=str(self.dataset_upload_path),
                     convert_to_csv=False,
                     dir_mode="zip",
                 )
+                create_err = _extract_dataset_response_error(resp)
+                if create_err:
+                    if "already exists" in create_err.lower():
+                        self.logger.info(
+                            "Dataset '%s' already exists; creating new version instead.",
+                            self.dataset_slug,
+                        )
+                        ver_resp = self.api.dataset_create_version(
+                            folder=str(self.dataset_upload_path),
+                            version_notes=notes,
+                            convert_to_csv=False,
+                            dir_mode="zip",
+                        )
+                        ver_err = _extract_dataset_response_error(ver_resp)
+                        if ver_err:
+                            raise KaggleExecutionError(
+                                f"Kaggle dataset version upload failed for '{self.dataset_slug}': "
+                                f"{ver_err}"
+                            )
+                    else:
+                        raise KaggleExecutionError(
+                            f"Kaggle dataset creation failed for '{self.dataset_slug}': "
+                            f"{create_err}"
+                        )
+            except KaggleExecutionError:
+                raise
             except Exception as exc:
                 if "already exists" in str(exc).lower() or _extract_http_status(exc) == 409:
                     self.logger.info(
                         "Dataset '%s' already exists; creating new version instead.",
                         self.dataset_slug,
                     )
-                    self.api.dataset_create_version(
+                    ver_resp = self.api.dataset_create_version(
                         folder=str(self.dataset_upload_path),
                         version_notes=notes,
                         convert_to_csv=False,
                         dir_mode="zip",
                     )
+                    ver_err = _extract_dataset_response_error(ver_resp)
+                    if ver_err:
+                        raise KaggleExecutionError(
+                            f"Kaggle dataset version upload failed for '{self.dataset_slug}': "
+                            f"{ver_err}"
+                        ) from exc
                 else:
                     raise
 
@@ -364,7 +411,48 @@ class KaggleAutomator:
             self.kernel_slug,
             model_id,
         )
-        self.api.kernels_push(str(self.kernel_dir))
+        max_push_attempts = 3
+        for attempt in range(1, max_push_attempts + 1):
+            resp = self.api.kernels_push(str(self.kernel_dir))
+            err_msg = str(getattr(resp, "error", "") or "").strip()
+            invalid_sources = list(getattr(resp, "invalid_dataset_sources", None) or [])
+
+            if not err_msg and not invalid_sources:
+                version_num = getattr(resp, "version_number", 0)
+                if version_num:
+                    self.logger.info(
+                        "Kaggle kernel '%s' pushed (version %s).",
+                        self.kernel_slug,
+                        version_num,
+                    )
+                if self.post_upload_wait_seconds > 0:
+                    self._sleep(min(5.0, self.post_upload_wait_seconds))
+                return script_path
+
+            is_dataset_propagation = bool(invalid_sources) or (
+                "dataset" in err_msg.lower()
+                and ("invalid" in err_msg.lower() or "not found" in err_msg.lower())
+            )
+            if attempt < max_push_attempts and is_dataset_propagation:
+                wait_s = 10.0 if self.post_upload_wait_seconds > 0 else 0.0
+                self.logger.warning(
+                    "Kaggle kernel dataset index still propagating (attempt %d/%d, "
+                    "invalid_sources=%s, error=%s); retrying in %.0fs.",
+                    attempt,
+                    max_push_attempts,
+                    invalid_sources,
+                    err_msg or "none",
+                    wait_s,
+                )
+                if wait_s > 0:
+                    self._sleep(wait_s)
+                continue
+
+            raise KaggleExecutionError(
+                f"Kaggle kernel push rejected for '{self.kernel_slug}': "
+                f"error={err_msg or 'none'}, invalid_dataset_sources={invalid_sources}"
+            )
+
         return script_path
 
     def wait_for_completion(self, *, max_transient_errors: int = 5) -> None:
