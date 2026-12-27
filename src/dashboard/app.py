@@ -166,6 +166,21 @@ df_snapshot = load_country_snapshot(gold_dir_str, min_comments=min_comments)
 df_daily = load_country_daily(gold_dir_str, min_comments=min_comments)
 df_subreddit_daily = load_subreddit_daily(gold_dir_str, min_comments=min_comments)
 
+if (
+    not df_snapshot_all.empty
+    and (df_snapshot_all["country"].astype(str).str.strip().str.lower() != "world").any()
+):
+    df_snapshot_all = df_snapshot_all[
+        df_snapshot_all["country"].astype(str).str.strip().str.lower() != "world"
+    ].copy()
+if (
+    not df_snapshot.empty
+    and (df_snapshot["country"].astype(str).str.strip().str.lower() != "world").any()
+):
+    df_snapshot = df_snapshot[
+        df_snapshot["country"].astype(str).str.strip().str.lower() != "world"
+    ].copy()
+
 latest_comment_date = "N/A"
 last_updated_str = "Unknown"
 if not df_snapshot_all.empty:

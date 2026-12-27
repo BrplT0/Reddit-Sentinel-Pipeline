@@ -88,6 +88,7 @@ class ModalAutomator:
         if resolved_creds.token_secret:
             os.environ["MODAL_TOKEN_SECRET"] = resolved_creds.token_secret
 
+        self._custom_remote_runner = remote_runner
         self._remote_runner = remote_runner or self._invoke_modal_remote
 
     def _invoke_modal_remote(
@@ -99,6 +100,23 @@ class ModalAutomator:
         gpu: str,
         timeout_seconds: int,
     ) -> bytes:
+        return self._invoke_modal_chunks(
+            [parquet_bytes],
+            model_id=model_id,
+            batch_size=batch_size,
+            gpu=gpu,
+            timeout_seconds=timeout_seconds,
+        )[0]
+
+    def _invoke_modal_chunks(
+        self,
+        parquet_chunks: list[bytes],
+        *,
+        model_id: str,
+        batch_size: int,
+        gpu: str,
+        timeout_seconds: int,
+    ) -> list[bytes]:
         import modal
 
         from src.analyzers.modal_remote_app import app, score_delta_remote
@@ -107,9 +125,15 @@ class ModalAutomator:
         if self.show_modal_logs:
             with modal.enable_output():
                 with app.run():
-                    return fn.remote(parquet_bytes, model_id=model_id, batch_size=batch_size)
+                    return [
+                        fn.remote(chunk_bytes, model_id=model_id, batch_size=batch_size)
+                        for chunk_bytes in parquet_chunks
+                    ]
         with app.run():
-            return fn.remote(parquet_bytes, model_id=model_id, batch_size=batch_size)
+            return [
+                fn.remote(chunk_bytes, model_id=model_id, batch_size=batch_size)
+                for chunk_bytes in parquet_chunks
+            ]
 
     def score_delta(
         self,
@@ -149,12 +173,15 @@ class ModalAutomator:
             model_id,
         )
 
-        scored_parts: list[pd.DataFrame] = []
-        for idx, chunk_df in enumerate(chunks, start=1):
-            parquet_bytes = _serialize_delta_parquet(chunk_df, compression=self.parquet_compression)
+        serialized_chunks = [
+            _serialize_delta_parquet(chunk_df, compression=self.parquet_compression)
+            for chunk_df in chunks
+        ]
+        response_list: list[bytes] = []
+        if self._custom_remote_runner is None and len(serialized_chunks) > 1:
             try:
-                response_bytes = self._remote_runner(
-                    parquet_bytes,
+                response_list = self._invoke_modal_chunks(
+                    serialized_chunks,
                     model_id=model_id,
                     batch_size=self.batch_size,
                     gpu=self.gpu,
@@ -164,7 +191,25 @@ class ModalAutomator:
                 raise
             except Exception as exc:
                 raise _classify_modal_error(exc) from exc
+        else:
+            for parquet_bytes in serialized_chunks:
+                try:
+                    response_list.append(
+                        self._remote_runner(
+                            parquet_bytes,
+                            model_id=model_id,
+                            batch_size=self.batch_size,
+                            gpu=self.gpu,
+                            timeout_seconds=self.timeout_seconds,
+                        )
+                    )
+                except ModalExecutionError:
+                    raise
+                except Exception as exc:
+                    raise _classify_modal_error(exc) from exc
 
+        scored_parts: list[pd.DataFrame] = []
+        for idx, response_bytes in enumerate(response_list, start=1):
             part_df = _deserialize_scored_parquet(response_bytes)
             if "comment_id" not in part_df.columns:
                 raise ModalExecutionError(

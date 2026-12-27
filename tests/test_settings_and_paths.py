@@ -15,15 +15,20 @@ from src.core.settings import (
 
 def test_settings_loads_project_config():
     settings = Settings.from_ini()
-    assert settings.category == "europe"
+    assert settings.category == "all"
     assert settings.parquet_compression == "zstd"
     assert settings.device_type == "modal_auto"
     assert settings.model_name == "roberta"
+    assert settings.sub_approve_point == 20000
+    assert settings.comment_approve_point == 250
+    assert settings.post_limit == 25
+    assert settings.post_comment_approve_limit == 15
+    assert settings.praw_replace_more_limit == 0
     assert settings.modal_gpu == "T4"
     assert settings.modal_batch_size == 128
     assert settings.modal_min_rows_fallback_cpu == 100
+    assert settings.modal_max_delta_rows_per_run == 60000
     assert settings.kaggle_min_rows_fallback_cpu == 100
-    assert settings.praw_replace_more_limit == 32
 
 
 def test_model_registry_uses_trained_multilingual_distilbert():
@@ -53,6 +58,7 @@ def test_model_registry_uses_trained_multilingual_distilbert():
         {"modal_gpu": "V100"},
         {"modal_batch_size": 0},
         {"modal_min_rows_fallback_cpu": -1},
+        {"modal_max_delta_rows_per_run": -1},
         {"modal_timeout_seconds": 10},
     ],
 )

@@ -10,6 +10,7 @@ import modal
 
 HF_CACHE_MOUNT = "/cache/huggingface"
 FALLBACK_BATCH_SIZE = 16
+_CLASSIFIER_CACHE: dict[str, tuple[Any, int | None]] = {}
 
 THREE_CLASS_MAP: dict[str, tuple[str, float]] = {
     "negative": ("NEGATIVE", -1.0),
@@ -164,24 +165,30 @@ def score_delta_remote(
     else:
         print("WARN: CUDA unavailable inside container; running on CPU.")
 
-    print(f"Loading model '{model_id}' for {len(df)} delta rows (batch_size={batch_size}).")
-    classifier = pipeline(
-        "sentiment-analysis",
-        model=model_id,
-        framework="pt",
-        device=device_arg,
-        truncation=True,
-        max_length=512,
-        **extra_kwargs,
-    )
+    cached = _CLASSIFIER_CACHE.get(model_id)
+    if cached is not None:
+        classifier, num_labels = cached
+        print(f"Reusing warm cached model '{model_id}' for {len(df)} delta rows.")
+    else:
+        print(f"Loading model '{model_id}' for {len(df)} delta rows (batch_size={batch_size}).")
+        classifier = pipeline(
+            "sentiment-analysis",
+            model=model_id,
+            framework="pt",
+            device=device_arg,
+            truncation=True,
+            max_length=512,
+            **extra_kwargs,
+        )
+        config_obj = getattr(getattr(classifier, "model", None), "config", None)
+        raw_num_labels = getattr(config_obj, "num_labels", None)
+        num_labels = int(raw_num_labels) if isinstance(raw_num_labels, int) else None
+        _CLASSIFIER_CACHE[model_id] = (classifier, num_labels)
 
-    try:
-        hf_cache_volume.commit()
-    except Exception:
-        pass
-
-    config_obj = getattr(getattr(classifier, "model", None), "config", None)
-    num_labels = getattr(config_obj, "num_labels", None)
+        try:
+            hf_cache_volume.commit()
+        except Exception:
+            pass
 
     texts = df["body_clean"].fillna("").astype(str).tolist()
     effective_batch = max(1, int(batch_size))

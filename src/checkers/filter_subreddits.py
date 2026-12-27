@@ -14,9 +14,16 @@ def filter_subreddit(
     """Filter the subreddit catalog by geographic category (case-insensitive)."""
     df = pd.read_csv(subreddits) if isinstance(subreddits, (str, Path)) else subreddits
     cat = category.strip().lower()
+    cat_series = df["category"].astype(str).str.strip().str.lower()
     if cat == "all":
-        return df.copy()
-    filtered = df[df["category"].astype(str).str.strip().str.lower() == cat].copy()
+        filtered = df[cat_series != "world"].copy()
+        if logger is not None:
+            logger.debug(
+                "Filtered %d country subreddits for category 'all' (excluded 'world').",
+                len(filtered),
+            )
+        return filtered
+    filtered = df[cat_series == cat].copy()
     if logger is not None:
         logger.debug("Filtered %d subreddits for category '%s'.", len(filtered), cat)
     return filtered

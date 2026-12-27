@@ -371,6 +371,35 @@ def _merge_predictions_with_clean_delta(
     return merged
 
 
+def _cap_delta_balanced_by_country(delta_df: pd.DataFrame, max_rows: int) -> pd.DataFrame:
+    """Cap delta rows evenly across countries, prioritizing the newest comments."""
+    if max_rows <= 0 or len(delta_df) <= max_rows:
+        return delta_df
+
+    ordered = delta_df.sort_values(
+        by=["created_utc", "comment_id"],
+        ascending=[False, True],
+        na_position="last",
+    )
+    unique_countries = max(1, int(ordered["country"].nunique()))
+    per_country = max(1, max_rows // unique_countries)
+
+    parts = [
+        group.head(per_country)
+        for _, group in ordered.groupby("country", sort=True, group_keys=False)
+    ]
+    sampled = pd.concat(parts, ignore_index=True)
+
+    if len(sampled) < max_rows:
+        picked_ids = set(sampled["comment_id"].astype(str))
+        remaining = ordered[~ordered["comment_id"].astype(str).isin(picked_ids)]
+        needed = max_rows - len(sampled)
+        if not remaining.empty and needed > 0:
+            sampled = pd.concat([sampled, remaining.head(needed)], ignore_index=True)
+
+    return sampled.head(max_rows).reset_index(drop=True)
+
+
 def run_silver_score_stage(
     *,
     logger: logging.Logger,
@@ -446,6 +475,25 @@ def run_silver_score_stage(
                 delta_count,
                 settings.kaggle_min_rows_fallback_cpu,
             )
+
+    if (
+        backend == "modal"
+        and settings.modal_max_delta_rows_per_run > 0
+        and len(delta_df) > settings.modal_max_delta_rows_per_run
+    ):
+        original_count = len(delta_df)
+        delta_df = _cap_delta_balanced_by_country(
+            delta_df,
+            settings.modal_max_delta_rows_per_run,
+        )
+        delta_count = len(delta_df)
+        logger.info(
+            "Capped Modal delta batch evenly across countries: %d -> %d rows "
+            "(modal.max_delta_rows_per_run=%d).",
+            original_count,
+            delta_count,
+            settings.modal_max_delta_rows_per_run,
+        )
 
     delta_payload = delta_df[["comment_id", "body_clean"]].copy()
     if backend in ("cpu", "gpu", "cpu_fallback"):

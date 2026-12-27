@@ -206,6 +206,7 @@ class Settings:
     modal_gpu: str = "T4"
     modal_batch_size: int = 128
     modal_min_rows_fallback_cpu: int = 100
+    modal_max_delta_rows_per_run: int = 60000
     modal_timeout_seconds: int = 600
 
     def __post_init__(self) -> None:
@@ -271,6 +272,8 @@ class Settings:
             raise ConfigurationError("modal.batch_size must be >= 1.")
         if self.modal_min_rows_fallback_cpu < 0:
             raise ConfigurationError("modal.min_rows_fallback_cpu must be >= 0.")
+        if self.modal_max_delta_rows_per_run < 0:
+            raise ConfigurationError("modal.max_delta_rows_per_run must be >= 0.")
         if self.modal_timeout_seconds < 30:
             raise ConfigurationError("modal.timeout_seconds must be >= 30.")
 
@@ -353,6 +356,9 @@ class Settings:
                 modal_batch_size=parser.getint("modal", "batch_size", fallback=128),
                 modal_min_rows_fallback_cpu=parser.getint(
                     "modal", "min_rows_fallback_cpu", fallback=100
+                ),
+                modal_max_delta_rows_per_run=parser.getint(
+                    "modal", "max_delta_rows_per_run", fallback=60000
                 ),
                 modal_timeout_seconds=parser.getint("modal", "timeout_seconds", fallback=600),
             )

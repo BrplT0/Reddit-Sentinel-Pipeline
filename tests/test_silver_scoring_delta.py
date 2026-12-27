@@ -339,3 +339,55 @@ def test_silver_score_routes_to_modal_and_modal_auto_fallback(tmp_path: Path):
     assert s_auto_modal.backend_used == "modal"
     assert s_auto_modal.valid_scored_rows == 1
     assert modal_batches == [["m3"], ["m4"]]
+
+
+def test_modal_max_delta_rows_per_run_caps_balanced_across_countries(tmp_path: Path):
+    paths = DataPaths.from_root("data", project_root=tmp_path)
+    paths.ensure_dirs()
+    logger = logging.getLogger("test_modal_cap")
+
+    rows = [_clean_row(f"tr_{i}") for i in range(10)]
+    for i in range(2):
+        de = _clean_row(f"de_{i}")
+        de["country"] = "Germany"
+        de["subreddit"] = "germany"
+        rows.append(de)
+
+    _write_clean_batch(paths, "2026-12-27", "data.parquet", rows)
+    seen_ids: list[str] = []
+
+    class FakeModalAutomator:
+        def score_delta(self, delta_df, *, run_date, model_id):
+            ids = delta_df["comment_id"].tolist()
+            seen_ids.extend(ids)
+            return pd.DataFrame(
+                [
+                    {
+                        "comment_id": cid,
+                        "sentiment_label": "POSITIVE",
+                        "sentiment_score": 0.90,
+                        "polarity": 1.0,
+                        "weighted_sentiment": 0.90,
+                        "model_name": model_id,
+                    }
+                    for cid in ids
+                ]
+            )
+
+    summary = run_silver_score_stage(
+        logger=logger,
+        settings=Settings(device_type="modal", modal_max_delta_rows_per_run=4),
+        paths=paths,
+        run_date="2026-12-27",
+        now_utc=FIXED_TS,
+        modal_automator_factory=FakeModalAutomator,
+    )
+    assert summary.backend_used == "modal"
+    assert summary.delta_candidates == 4
+    assert summary.valid_scored_rows == 4
+    assert len([cid for cid in seen_ids if cid.startswith("de_")]) == 2
+    assert len([cid for cid in seen_ids if cid.startswith("tr_")]) == 2
+
+    scored_df = query_dataset(paths.silver_comments_scored)
+    assert len(scored_df) == 4
+    assert set(scored_df["country"]) == {"Germany", "Turkey"}

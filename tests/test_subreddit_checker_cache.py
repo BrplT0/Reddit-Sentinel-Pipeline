@@ -130,3 +130,21 @@ def test_subreddit_checker_uses_ttl_cache_and_writes_bronze(tmp_path: Path):
     )
     assert hits3 == 0
     assert len(fake_reddit.lookup_calls) == 3
+
+
+def test_filter_subreddit_all_excludes_world_but_explicit_world_keeps_it():
+    from src.checkers.filter_subreddits import filter_subreddit
+
+    df = pd.DataFrame(
+        [
+            {"subreddit": "worldnews", "country": "World", "category": "world"},
+            {"subreddit": "turkey", "country": "Turkey", "category": "europe"},
+            {"subreddit": "japan", "country": "Japan", "category": "asia"},
+        ]
+    )
+
+    all_df = filter_subreddit(df, None, "all")
+    assert set(all_df["subreddit"]) == {"turkey", "japan"}
+
+    world_df = filter_subreddit(df, None, "world")
+    assert world_df["subreddit"].tolist() == ["worldnews"]
