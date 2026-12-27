@@ -250,3 +250,92 @@ def test_run_silver_stage_end_to_end_from_bronze(tmp_path: Path):
     assert summary.clean.valid_clean_rows == 1
     assert summary.score.valid_scored_rows == 1
     assert summary.score.backend_used == "cpu"
+
+
+def test_silver_score_routes_to_modal_and_modal_auto_fallback(tmp_path: Path):
+    paths = DataPaths.from_root("data", project_root=tmp_path)
+    paths.ensure_dirs()
+    logger = logging.getLogger("test_silver_modal")
+
+    modal_batches: list[list[str]] = []
+
+    class FakeModalAutomator:
+        def score_delta(self, delta_df, *, run_date, model_id):
+            assert model_id == MODEL_REGISTRY["roberta"]
+            ids = delta_df["comment_id"].tolist()
+            modal_batches.append(ids)
+            return pd.DataFrame(
+                [
+                    {
+                        "comment_id": cid,
+                        "sentiment_label": "POSITIVE",
+                        "sentiment_score": 0.92,
+                        "polarity": 1.0,
+                        "weighted_sentiment": 0.92,
+                        "model_name": model_id,
+                    }
+                    for cid in ids
+                ]
+            )
+
+    def fake_local_scorer(delta_df, *, settings, logger, device_override):
+        assert device_override == "cpu"
+        ids = delta_df["comment_id"].tolist()
+        return pd.DataFrame(
+            [
+                {
+                    "comment_id": cid,
+                    "sentiment_label": "NEUTRAL",
+                    "sentiment_score": 0.65,
+                    "polarity": 0.0,
+                    "weighted_sentiment": 0.0,
+                    "model_name": settings.hf_model_id,
+                }
+                for cid in ids
+            ]
+        )
+
+    # modal_auto with <5 rows and torch available -> cpu_fallback
+    _write_clean_batch(paths, "2026-12-27", "data.parquet", [_clean_row("m1"), _clean_row("m2")])
+    s_auto_cpu = run_silver_score_stage(
+        logger=logger,
+        settings=Settings(device_type="modal_auto", modal_min_rows_fallback_cpu=5),
+        paths=paths,
+        run_date="2026-12-27",
+        now_utc=FIXED_TS,
+        torch_available_fn=lambda: True,
+        local_scorer_fn=fake_local_scorer,
+        modal_automator_factory=FakeModalAutomator,
+    )
+    assert s_auto_cpu.backend_used == "cpu_fallback"
+    assert modal_batches == []
+
+    # explicit modal mode with small batch -> always routes to Modal GPU
+    _write_clean_batch(paths, "2026-12-28", "data.parquet", [_clean_row("m3")])
+    s_modal = run_silver_score_stage(
+        logger=logger,
+        settings=Settings(device_type="modal", modal_min_rows_fallback_cpu=100),
+        paths=paths,
+        run_date="2026-12-28",
+        now_utc=FIXED_TS,
+        torch_available_fn=lambda: True,
+        modal_automator_factory=FakeModalAutomator,
+    )
+    assert s_modal.backend_used == "modal"
+    assert s_modal.valid_scored_rows == 1
+    assert modal_batches == [["m3"]]
+
+    # modal_auto when torch is unavailable -> routes to Modal GPU even for small batches
+    _write_clean_batch(paths, "2026-12-29", "data.parquet", [_clean_row("m4")])
+    s_auto_modal = run_silver_score_stage(
+        logger=logger,
+        settings=Settings(device_type="modal_auto", modal_min_rows_fallback_cpu=100),
+        paths=paths,
+        run_date="2026-12-29",
+        now_utc=FIXED_TS,
+        torch_available_fn=lambda: False,
+        modal_automator_factory=FakeModalAutomator,
+    )
+    assert s_auto_modal.backend_used == "modal"
+    assert s_auto_modal.valid_scored_rows == 1
+    assert modal_batches == [["m3"], ["m4"]]

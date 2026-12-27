@@ -11,10 +11,6 @@ from uuid import uuid4
 import duckdb
 import pandas as pd
 
-from src.analyzers.kaggle_kernel_template import (
-    DELTA_INPUT_FILENAME,
-    SCORED_OUTPUT_FILENAME,
-)
 from src.analyzers.sentiment_analyzer import (
     normalize_sentiment_outputs,
     score_comments_local,
@@ -25,11 +21,7 @@ from src.core.settings import Settings
 from src.core.timeutils import utc_now
 from src.quality.validators import validate_silver_clean, validate_silver_scored
 from src.storage.duckdb_store import parquet_glob
-from src.storage.parquet_io import (
-    atomic_write_parquet,
-    read_parquet_file,
-    write_partitioned_parquet,
-)
+from src.storage.parquet_io import write_partitioned_parquet
 from src.storage.schemas import (
     SILVER_COMMENTS_CLEAN_SCHEMA,
     SILVER_COMMENTS_SCORED_SCHEMA,
@@ -37,6 +29,7 @@ from src.storage.schemas import (
     empty_dataframe,
 )
 from src.utils.kaggle_automator import KaggleAutomator
+from src.utils.modal_automator import ModalAutomator
 
 
 @dataclass(frozen=True)
@@ -71,16 +64,6 @@ class SilverSummary:
     run_date: str
     clean: SilverCleanSummary
     score: SilverScoreSummary
-
-
-@dataclass(frozen=True)
-class ColabExportSummary:
-    """Summary metrics produced by exporting unscored Silver delta rows for Google Colab."""
-
-    run_date: str
-    clean: SilverCleanSummary
-    delta_rows: int
-    delta_parquet_path: Path | None
 
 
 def _query_bronze_candidates(
@@ -398,6 +381,7 @@ def run_silver_score_stage(
     torch_available_fn: Callable[[], bool] = torch_available,
     local_scorer_fn: Callable[..., pd.DataFrame] | None = None,
     automator_factory: Callable[[], Any] | None = None,
+    modal_automator_factory: Callable[[], Any] | None = None,
 ) -> SilverScoreSummary:
     """Incrementally score unscored Silver clean comments and quarantine invalid results."""
     reference_now = now_utc or utc_now()
@@ -422,6 +406,28 @@ def run_silver_score_stage(
         backend = "cpu"
     elif settings.device_type == "gpu":
         backend = "gpu"
+    elif settings.device_type == "modal":
+        backend = "modal"
+    elif settings.device_type == "modal_auto":
+        if delta_count < settings.modal_min_rows_fallback_cpu and torch_available_fn():
+            backend = "cpu_fallback"
+            logger.info(
+                "Delta rows (%d) < modal.min_rows_fallback_cpu (%d) and torch is available; "
+                "falling back to local CPU with model '%s'.",
+                delta_count,
+                settings.modal_min_rows_fallback_cpu,
+                settings.hf_model_id,
+            )
+        else:
+            backend = "modal"
+            if delta_count < settings.modal_min_rows_fallback_cpu:
+                logger.info(
+                    "Delta rows (%d) < modal.min_rows_fallback_cpu (%d) but torch is unavailable; "
+                    "using Modal GPU (%s).",
+                    delta_count,
+                    settings.modal_min_rows_fallback_cpu,
+                    settings.modal_gpu,
+                )
     elif delta_count < settings.kaggle_min_rows_fallback_cpu and torch_available_fn():
         backend = "cpu_fallback"
         logger.info(
@@ -449,6 +455,17 @@ def run_silver_score_stage(
             settings=settings,
             logger=logger,
             device_override=("gpu" if backend == "gpu" else "cpu"),
+        )
+    elif backend == "modal":
+        modal_automator = (
+            modal_automator_factory()
+            if modal_automator_factory is not None
+            else ModalAutomator(logger=logger, settings=settings)
+        )
+        predictions_df = modal_automator.score_delta(
+            delta_payload,
+            run_date=date_str,
+            model_id=settings.hf_model_id,
         )
     else:
         automator = (
@@ -522,6 +539,7 @@ def run_silver_stage(
     torch_available_fn: Callable[[], bool] = torch_available,
     local_scorer_fn: Callable[..., pd.DataFrame] | None = None,
     automator_factory: Callable[[], Any] | None = None,
+    modal_automator_factory: Callable[[], Any] | None = None,
 ) -> SilverSummary:
     """Execute Silver clean followed by Silver incremental sentiment scoring."""
     reference_now = now_utc or utc_now()
@@ -543,178 +561,6 @@ def run_silver_stage(
         torch_available_fn=torch_available_fn,
         local_scorer_fn=local_scorer_fn,
         automator_factory=automator_factory,
+        modal_automator_factory=modal_automator_factory,
     )
     return SilverSummary(run_date=date_str, clean=clean_summary, score=score_summary)
-
-
-def export_colab_delta_stage(
-    *,
-    logger: logging.Logger,
-    settings: Settings,
-    paths: DataPaths,
-    output_path: Path | None = None,
-    run_date: str | None = None,
-    now_utc: datetime | None = None,
-) -> ColabExportSummary:
-    """Clean Bronze comments and export only unscored (comment_id, body_clean) for Colab GPU."""
-    reference_now = now_utc or utc_now()
-    date_str = run_date or reference_now.strftime("%Y-%m-%d")
-    paths.ensure_dirs()
-
-    clean_summary = run_silver_clean_stage(
-        logger=logger,
-        settings=settings,
-        paths=paths,
-        run_date=date_str,
-        now_utc=reference_now,
-    )
-    delta_df = _query_unscored_clean_delta(paths)
-    target = (
-        Path(output_path)
-        if output_path is not None
-        else (paths.colab_dir / DELTA_INPUT_FILENAME)
-    )
-
-    if delta_df.empty:
-        target.unlink(missing_ok=True)
-        logger.info("No unscored Silver clean comments to export for Colab.")
-        return ColabExportSummary(
-            run_date=date_str,
-            clean=clean_summary,
-            delta_rows=0,
-            delta_parquet_path=None,
-        )
-
-    payload_df = pd.DataFrame(
-        {
-            "comment_id": delta_df["comment_id"].astype(str),
-            "body_clean": delta_df["body_clean"].fillna("").astype(str),
-        }
-    )
-    written_path = atomic_write_parquet(
-        payload_df,
-        target,
-        compression=settings.parquet_compression,
-    )
-    logger.info(
-        "Exported %d unscored delta rows for Colab GPU to %s.",
-        len(payload_df),
-        written_path,
-    )
-    return ColabExportSummary(
-        run_date=date_str,
-        clean=clean_summary,
-        delta_rows=len(payload_df),
-        delta_parquet_path=written_path,
-    )
-
-
-def import_colab_scored_stage(
-    *,
-    logger: logging.Logger,
-    settings: Settings,
-    paths: DataPaths,
-    input_path: Path | None = None,
-    run_date: str | None = None,
-    now_utc: datetime | None = None,
-) -> SilverScoreSummary:
-    """Import scored_delta.parquet returned from Colab GPU, validate DQ, and write to Silver."""
-    reference_now = now_utc or utc_now()
-    date_str = run_date or reference_now.strftime("%Y-%m-%d")
-    paths.ensure_dirs()
-
-    source = (
-        Path(input_path)
-        if input_path is not None
-        else (paths.colab_dir / SCORED_OUTPUT_FILENAME)
-    )
-    if not source.exists():
-        raise FileNotFoundError(
-            f"Colab scored Parquet not found at {source}. "
-            f"Run the Colab GPU notebook and place '{SCORED_OUTPUT_FILENAME}' there "
-            "(or pass --scored-parquet)."
-        )
-
-    predictions_df = read_parquet_file(source)
-    if "comment_id" not in predictions_df.columns:
-        raise ValueError(
-            f"Colab scored Parquet '{source}' is missing required 'comment_id' column."
-        )
-
-    delta_df = _query_unscored_clean_delta(paths)
-    if delta_df.empty:
-        logger.info("No unscored Silver clean comments available; Colab import is a no-op.")
-        return SilverScoreSummary(
-            run_date=date_str,
-            delta_candidates=0,
-            backend_used="noop",
-            valid_scored_rows=0,
-            quarantined_rows=0,
-            scored_parquet_path=None,
-            quarantine_parquet_path=None,
-        )
-
-    pred_ids = set(predictions_df["comment_id"].astype(str))
-    matched_delta = delta_df[delta_df["comment_id"].astype(str).isin(pred_ids)].copy()
-    if matched_delta.empty:
-        logger.info(
-            "None of the %d Colab predictions matched unscored Silver rows; import is a no-op.",
-            len(predictions_df),
-        )
-        return SilverScoreSummary(
-            run_date=date_str,
-            delta_candidates=0,
-            backend_used="noop",
-            valid_scored_rows=0,
-            quarantined_rows=0,
-            scored_parquet_path=None,
-            quarantine_parquet_path=None,
-        )
-
-    merged_df = _merge_predictions_with_clean_delta(
-        matched_delta,
-        predictions_df,
-        model_id=settings.hf_model_id,
-    )
-    valid_df, quarantine_df = validate_silver_scored(merged_df, run_ts=reference_now)
-
-    batch_token = uuid4().hex[:8]
-    scored_path: Path | None = None
-    if not valid_df.empty:
-        scored_path = write_partitioned_parquet(
-            valid_df,
-            paths.silver_comments_scored,
-            date_str,
-            filename=f"part_{batch_token}.parquet",
-            compression=settings.parquet_compression,
-            schema=SILVER_COMMENTS_SCORED_SCHEMA,
-        )
-
-    quarantine_path: Path | None = None
-    if not quarantine_df.empty:
-        quarantine_path = write_partitioned_parquet(
-            quarantine_df,
-            paths.silver_quarantine,
-            date_str,
-            filename=f"scored_rejected_{batch_token}.parquet",
-            compression=settings.parquet_compression,
-            schema=SILVER_QUARANTINE_SCHEMA,
-        )
-
-    summary = SilverScoreSummary(
-        run_date=date_str,
-        delta_candidates=len(matched_delta),
-        backend_used="colab",
-        valid_scored_rows=len(valid_df),
-        quarantined_rows=len(quarantine_df),
-        scored_parquet_path=scored_path,
-        quarantine_parquet_path=quarantine_path,
-    )
-    logger.info(
-        "Colab import complete [%s]: matched=%d, valid=%d, quarantined=%d.",
-        summary.run_date,
-        summary.delta_candidates,
-        summary.valid_scored_rows,
-        summary.quarantined_rows,
-    )
-    return summary

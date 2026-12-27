@@ -21,7 +21,6 @@ __pycache__/
 
 data/
 assets/subreddits.csv
-notebooks/
 
 .env
 .env.example

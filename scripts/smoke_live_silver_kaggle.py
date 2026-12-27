@@ -38,6 +38,7 @@ from src.core.paths import DataPaths  # noqa: E402
 from src.core.settings import (  # noqa: E402
     ConfigurationError,
     KaggleCredentials,
+    ModalCredentials,
     RedditCredentials,
     Settings,
 )
@@ -49,6 +50,7 @@ from src.storage.duckdb_store import parquet_glob, query_dataset  # noqa: E402
 from src.storage.parquet_io import atomic_write_parquet, read_parquet_file  # noqa: E402
 from src.storage.schemas import SILVER_COMMENTS_CLEAN_SCHEMA  # noqa: E402
 from src.utils.kaggle_automator import KaggleAutomator  # noqa: E402
+from src.utils.modal_automator import ModalAutomator  # noqa: E402
 
 _CREDENTIAL_KEYS: tuple[str, ...] = (
     "REDDIT_CLIENT_ID",
@@ -60,6 +62,8 @@ _CREDENTIAL_KEYS: tuple[str, ...] = (
     "KAGGLE_API_TOKEN",
     "KAGGLE_USERNAME",
     "KAGGLE_KEY",
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
 )
 
 
@@ -226,9 +230,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--backend",
-        choices=("kaggle", "cpu"),
-        default="kaggle",
-        help="Scoring backend: 'cpu' (local PyTorch) or 'kaggle' (remote GPU kernel).",
+        choices=("modal", "kaggle", "cpu"),
+        default="modal",
+        help="Scoring backend: 'modal' (serverless T4 GPU), 'kaggle', or 'cpu'.",
     )
     parser.add_argument(
         "--model",
@@ -242,7 +246,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "Cap cleaned rows sent to scoring "
-            "(defaults to 40 for cpu, 50 for kaggle; 0=unlimited)."
+            "(defaults to 40 for cpu, 50 for modal/kaggle; 0=unlimited)."
         ),
     )
     return parser.parse_args(argv)
@@ -266,9 +270,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         reddit_creds = RedditCredentials.from_env()
         kaggle_creds: KaggleCredentials | None = None
+        modal_creds: ModalCredentials | None = None
         if backend_mode == "kaggle":
             kaggle_creds = KaggleCredentials.from_env()
             kaggle_creds.validate()
+        elif backend_mode == "modal":
+            modal_creds = ModalCredentials.from_env()
+            modal_creds.validate()
     except ConfigurationError as exc:
         print(f"CONFIG_ERROR: {_redact(str(exc))}")
         return 1
@@ -277,6 +285,9 @@ def main(argv: list[str] | None = None) -> int:
     if backend_mode == "cpu":
         device_type = "kaggle_auto" if 0 < effective_max_rows < 100 else "cpu"
         fallback_threshold = 100
+    elif backend_mode == "modal":
+        device_type = "modal"
+        fallback_threshold = 0
     else:
         device_type = "kaggle_auto"
         fallback_threshold = 0
@@ -299,6 +310,11 @@ def main(argv: list[str] | None = None) -> int:
         kaggle_min_rows_fallback_cpu=fallback_threshold,
         kaggle_poll_interval_seconds=15,
         kaggle_timeout_minutes=20,
+        modal_app_name=base_settings.modal_app_name,
+        modal_gpu=base_settings.modal_gpu,
+        modal_batch_size=base_settings.modal_batch_size,
+        modal_min_rows_fallback_cpu=fallback_threshold,
+        modal_timeout_seconds=base_settings.modal_timeout_seconds,
     )
     seed_df = pd.DataFrame(
         [
@@ -368,11 +384,17 @@ def main(argv: list[str] | None = None) -> int:
                         f"{before_n} -> {after_n}"
                     )
 
-            mode_title = "Local CPU" if backend_mode == "cpu" else "Live Kaggle GPU"
+            if backend_mode == "cpu":
+                mode_title = "Local CPU"
+            elif backend_mode == "modal":
+                mode_title = f"Live Modal GPU ({settings.modal_gpu})"
+            else:
+                mode_title = "Live Kaggle GPU"
             print(f"\n=== [3/5] Silver Score via {mode_title} ===")
             t3 = time.monotonic()
 
             automator: KaggleAutomator | None = None
+            modal_automator: ModalAutomator | None = None
             if backend_mode == "kaggle":
                 assert kaggle_creds is not None
                 automator = KaggleAutomator(
@@ -394,6 +416,26 @@ def main(argv: list[str] | None = None) -> int:
                     automator_factory=lambda: automator,
                 )
                 expected_backends = ("kaggle",)
+            elif backend_mode == "modal":
+                assert modal_creds is not None
+                modal_automator = ModalAutomator(
+                    logger=logger,
+                    settings=settings,
+                    creds=modal_creds,
+                )
+                print(
+                    f"Modal target initialized: gpu={settings.modal_gpu}, "
+                    f"batch_size={settings.modal_batch_size}, "
+                    f"model={settings.hf_model_id}"
+                )
+                score = run_silver_score_stage(
+                    logger=logger,
+                    settings=settings,
+                    paths=paths,
+                    run_date="2026-12-27",
+                    modal_automator_factory=lambda: modal_automator,
+                )
+                expected_backends = ("modal",)
             else:
                 print(
                     f"Local CPU scoring target: model={settings.hf_model_id}, "
@@ -426,6 +468,9 @@ def main(argv: list[str] | None = None) -> int:
                 paths=paths,
                 run_date="2026-12-27",
                 automator_factory=(lambda: automator) if automator is not None else None,
+                modal_automator_factory=(
+                    (lambda: modal_automator) if modal_automator is not None else None
+                ),
             )
             print(f"No-op check: backend={noop.backend_used}, delta={noop.delta_candidates}")
             if noop.backend_used != "noop" or noop.delta_candidates != 0:

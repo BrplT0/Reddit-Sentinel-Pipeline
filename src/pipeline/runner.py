@@ -17,23 +17,9 @@ from src.core.settings import Settings
 from src.core.timeutils import utc_now
 from src.pipeline.bronze import BronzeSummary, run_bronze_stage
 from src.pipeline.gold import GoldSummary, run_gold_stage
-from src.pipeline.silver import (
-    ColabExportSummary,
-    SilverScoreSummary,
-    SilverSummary,
-    export_colab_delta_stage,
-    import_colab_scored_stage,
-    run_silver_stage,
-)
+from src.pipeline.silver import SilverSummary, run_silver_stage
 
-VALID_STAGES: tuple[str, ...] = (
-    "all",
-    "bronze",
-    "silver",
-    "gold",
-    "colab-export",
-    "colab-import",
-)
+VALID_STAGES: tuple[str, ...] = ("all", "bronze", "silver", "gold")
 
 
 @dataclass(frozen=True)
@@ -45,8 +31,6 @@ class PipelineRunResult:
     bronze: BronzeSummary | None = None
     silver: SilverSummary | None = None
     gold: GoldSummary | None = None
-    colab_export: ColabExportSummary | None = None
-    colab_import: SilverScoreSummary | None = None
 
 
 def validate_run_date(date_str: str) -> str:
@@ -75,7 +59,7 @@ def run_pipeline(
     torch_available_fn: Callable[[], bool] = torch_available,
     local_scorer_fn: Callable[..., pd.DataFrame] | None = None,
     automator_factory: Callable[[], Any] | None = None,
-    scored_parquet_path: str | Path | None = None,
+    modal_automator_factory: Callable[[], Any] | None = None,
 ) -> PipelineRunResult:
     """Execute one or all Medallion pipeline stages (bronze, silver, gold)."""
     normalized_stage = stage.strip().lower()
@@ -106,8 +90,6 @@ def run_pipeline(
     bronze_summary: BronzeSummary | None = None
     silver_summary: SilverSummary | None = None
     gold_summary: GoldSummary | None = None
-    colab_export_summary: ColabExportSummary | None = None
-    colab_import_summary: SilverScoreSummary | None = None
 
     if normalized_stage in ("all", "bronze"):
         reddit_client = reddit if reddit is not None else connect_reddit(resolved_logger)
@@ -121,26 +103,6 @@ def run_pipeline(
             now_utc=reference_now,
         )
 
-    if normalized_stage == "colab-export":
-        colab_export_summary = export_colab_delta_stage(
-            logger=resolved_logger,
-            settings=resolved_settings,
-            paths=resolved_paths,
-            run_date=effective_date,
-            now_utc=reference_now,
-        )
-
-    if normalized_stage == "colab-import":
-        input_path = Path(scored_parquet_path) if scored_parquet_path is not None else None
-        colab_import_summary = import_colab_scored_stage(
-            logger=resolved_logger,
-            settings=resolved_settings,
-            paths=resolved_paths,
-            input_path=input_path,
-            run_date=effective_date,
-            now_utc=reference_now,
-        )
-
     if normalized_stage in ("all", "silver"):
         silver_summary = run_silver_stage(
             logger=resolved_logger,
@@ -151,9 +113,10 @@ def run_pipeline(
             torch_available_fn=torch_available_fn,
             local_scorer_fn=local_scorer_fn,
             automator_factory=automator_factory,
+            modal_automator_factory=modal_automator_factory,
         )
 
-    if normalized_stage in ("all", "gold", "colab-import"):
+    if normalized_stage in ("all", "gold"):
         gold_summary = run_gold_stage(
             logger=resolved_logger,
             settings=resolved_settings,
@@ -173,6 +136,4 @@ def run_pipeline(
         bronze=bronze_summary,
         silver=silver_summary,
         gold=gold_summary,
-        colab_export=colab_export_summary,
-        colab_import=colab_import_summary,
     )

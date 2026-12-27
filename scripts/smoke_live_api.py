@@ -46,6 +46,8 @@ _CREDENTIAL_KEYS: tuple[str, ...] = (
     "KAGGLE_API_TOKEN",
     "KAGGLE_USERNAME",
     "KAGGLE_KEY",
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
 )
 
 

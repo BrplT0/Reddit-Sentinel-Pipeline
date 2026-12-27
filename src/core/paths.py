@@ -102,10 +102,6 @@ class DataPaths:
         return self.interchange_dir / "kaggle_download"
 
     @property
-    def colab_dir(self) -> Path:
-        return self.interchange_dir / "colab"
-
-    @property
     def logs_dir(self) -> Path:
         return self.base_dir / "logs"
 
@@ -126,7 +122,6 @@ class DataPaths:
             self.kaggle_upload_dir,
             self.kaggle_kernel_dir,
             self.kaggle_download_dir,
-            self.colab_dir,
             self.logs_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)

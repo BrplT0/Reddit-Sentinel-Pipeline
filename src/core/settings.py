@@ -25,7 +25,8 @@ VALID_CATEGORIES: frozenset[str] = frozenset(
         "oceania",
     }
 )
-VALID_DEVICES: frozenset[str] = frozenset({"cpu", "gpu", "kaggle_auto"})
+VALID_DEVICES: frozenset[str] = frozenset({"cpu", "gpu", "modal", "modal_auto", "kaggle_auto"})
+VALID_MODAL_GPUS: frozenset[str] = frozenset({"T4", "L4", "A10G", "A100"})
 VALID_MODELS: frozenset[str] = frozenset({"roberta", "distilbert"})
 VALID_COMPRESSIONS: frozenset[str] = frozenset({"zstd", "snappy", "gzip", "none"})
 
@@ -43,6 +44,11 @@ _REDDIT_PLACEHOLDERS: tuple[str, ...] = (
 _KAGGLE_PLACEHOLDERS: tuple[str, ...] = (
     "KGAT_your_",
     "your_kaggle_",
+)
+_MODAL_PLACEHOLDERS: tuple[str, ...] = (
+    "ak-your_",
+    "as-your_",
+    "your_modal_",
 )
 
 
@@ -135,6 +141,43 @@ class KaggleCredentials:
 
 
 @dataclass(frozen=True)
+class ModalCredentials:
+    """Modal serverless GPU API token credentials loaded from environment variables."""
+
+    token_id: str | None = None
+    token_secret: str | None = None
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> ModalCredentials:
+        source = os.environ if env is None else env
+
+        raw_id = (source.get("MODAL_TOKEN_ID") or "").strip()
+        token_id = (
+            None
+            if not raw_id or _is_placeholder(raw_id, _MODAL_PLACEHOLDERS)
+            else raw_id
+        )
+
+        raw_secret = (source.get("MODAL_TOKEN_SECRET") or "").strip()
+        token_secret = (
+            None
+            if not raw_secret or _is_placeholder(raw_secret, _MODAL_PLACEHOLDERS)
+            else raw_secret
+        )
+
+        return cls(token_id=token_id, token_secret=token_secret)
+
+    def validate(self) -> None:
+        """Raise ConfigurationError if Modal token ID or secret is missing."""
+        if self.token_id and self.token_secret:
+            return
+        raise ConfigurationError(
+            "Missing Modal credentials. Set MODAL_TOKEN_ID (ak-...) "
+            "and MODAL_TOKEN_SECRET (as-...) in .env."
+        )
+
+
+@dataclass(frozen=True)
 class Settings:
     """Typed and validated pipeline settings loaded from config/config.ini."""
 
@@ -151,7 +194,7 @@ class Settings:
     checkpoint_batch_size: int = 10
     max_retries: int = 4
     retry_base_seconds: float = 5.0
-    device_type: str = "kaggle_auto"
+    device_type: str = "modal_auto"
     cpu_cores: int = 4
     model_name: str = "roberta"
     min_comment_length: int = 10
@@ -159,8 +202,14 @@ class Settings:
     kaggle_min_rows_fallback_cpu: int = 100
     kaggle_poll_interval_seconds: int = 30
     kaggle_timeout_minutes: int = 45
+    modal_app_name: str = "reddit-sentinel-scorer"
+    modal_gpu: str = "T4"
+    modal_batch_size: int = 128
+    modal_min_rows_fallback_cpu: int = 100
+    modal_timeout_seconds: int = 600
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "modal_gpu", self.modal_gpu.strip().upper())
         if self.category not in VALID_CATEGORIES:
             raise ConfigurationError(
                 f"Invalid category '{self.category}'. Must be one of {sorted(VALID_CATEGORIES)}."
@@ -211,6 +260,19 @@ class Settings:
             raise ConfigurationError("kaggle.poll_interval_seconds must be >= 1.")
         if self.kaggle_timeout_minutes < 1:
             raise ConfigurationError("kaggle.timeout_minutes must be >= 1.")
+        if not self.modal_app_name.strip():
+            raise ConfigurationError("modal.app_name must not be empty.")
+        if self.modal_gpu not in VALID_MODAL_GPUS:
+            raise ConfigurationError(
+                f"Invalid modal.gpu '{self.modal_gpu}'. "
+                f"Must be one of {sorted(VALID_MODAL_GPUS)}."
+            )
+        if self.modal_batch_size < 1:
+            raise ConfigurationError("modal.batch_size must be >= 1.")
+        if self.modal_min_rows_fallback_cpu < 0:
+            raise ConfigurationError("modal.min_rows_fallback_cpu must be >= 0.")
+        if self.modal_timeout_seconds < 30:
+            raise ConfigurationError("modal.timeout_seconds must be >= 30.")
 
     @property
     def praw_replace_more_limit(self) -> int | None:
@@ -266,7 +328,7 @@ class Settings:
                 retry_base_seconds=parser.getfloat(
                     "reddit_comment_scraper", "retry_base_seconds", fallback=5.0
                 ),
-                device_type=parser.get("analysis", "device_type", fallback="kaggle_auto")
+                device_type=parser.get("analysis", "device_type", fallback="modal_auto")
                 .strip()
                 .lower(),
                 cpu_cores=parser.getint("analysis", "cpu_cores", fallback=4),
@@ -284,6 +346,15 @@ class Settings:
                     "kaggle", "poll_interval_seconds", fallback=30
                 ),
                 kaggle_timeout_minutes=parser.getint("kaggle", "timeout_minutes", fallback=45),
+                modal_app_name=parser.get(
+                    "modal", "app_name", fallback="reddit-sentinel-scorer"
+                ).strip(),
+                modal_gpu=parser.get("modal", "gpu", fallback="T4").strip().upper(),
+                modal_batch_size=parser.getint("modal", "batch_size", fallback=128),
+                modal_min_rows_fallback_cpu=parser.getint(
+                    "modal", "min_rows_fallback_cpu", fallback=100
+                ),
+                modal_timeout_seconds=parser.getint("modal", "timeout_seconds", fallback=600),
             )
         except ValueError as exc:
             if isinstance(exc, ConfigurationError):

@@ -7,6 +7,7 @@ from src.core.settings import (
     MODEL_REGISTRY,
     ConfigurationError,
     KaggleCredentials,
+    ModalCredentials,
     RedditCredentials,
     Settings,
 )
@@ -16,8 +17,11 @@ def test_settings_loads_project_config():
     settings = Settings.from_ini()
     assert settings.category == "europe"
     assert settings.parquet_compression == "zstd"
-    assert settings.device_type == "kaggle_auto"
+    assert settings.device_type == "modal_auto"
     assert settings.model_name == "roberta"
+    assert settings.modal_gpu == "T4"
+    assert settings.modal_batch_size == 128
+    assert settings.modal_min_rows_fallback_cpu == 100
     assert settings.kaggle_min_rows_fallback_cpu == 100
     assert settings.praw_replace_more_limit == 32
 
@@ -45,6 +49,11 @@ def test_model_registry_uses_trained_multilingual_distilbert():
         {"retry_base_seconds": 0.0},
         {"kaggle_min_rows_fallback_cpu": -1},
         {"kaggle_timeout_minutes": 0},
+        {"modal_app_name": "   "},
+        {"modal_gpu": "V100"},
+        {"modal_batch_size": 0},
+        {"modal_min_rows_fallback_cpu": -1},
+        {"modal_timeout_seconds": 10},
     ],
 )
 def test_settings_validation_rejects_invalid_values(kwargs):
@@ -105,6 +114,32 @@ def test_kaggle_credentials_supports_kgat_token_and_rejects_placeholder():
     assert placeholder.api_token is None
     with pytest.raises(ConfigurationError):
         placeholder.validate()
+
+
+def test_modal_credentials_validates_and_rejects_placeholders():
+    creds = ModalCredentials.from_env(
+        {
+            "MODAL_TOKEN_ID": "ak-real-token-id",
+            "MODAL_TOKEN_SECRET": "as-real-token-secret",
+        }
+    )
+    creds.validate()
+    assert creds.token_id == "ak-real-token-id"
+    assert creds.token_secret == "as-real-token-secret"
+
+    placeholder = ModalCredentials.from_env(
+        {
+            "MODAL_TOKEN_ID": "ak-your_modal_token_id_here",
+            "MODAL_TOKEN_SECRET": "as-your_modal_token_secret_here",
+        }
+    )
+    assert placeholder.token_id is None
+    assert placeholder.token_secret is None
+    with pytest.raises(ConfigurationError):
+        placeholder.validate()
+
+    with pytest.raises(ConfigurationError):
+        ModalCredentials.from_env({"MODAL_TOKEN_ID": "ak-only-id"}).validate()
 
 
 def test_data_paths_and_subreddits_seed_copy(tmp_path: Path):
