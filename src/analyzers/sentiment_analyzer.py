@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import logging
 import math
 import re
@@ -252,11 +253,28 @@ def _build_local_pipeline(
     from transformers import pipeline
 
     use_gpu = device_type == "gpu" and torch.cuda.is_available()
-    device_arg = 0 if use_gpu else -1
-    if not use_gpu:
-        torch.set_num_threads(max(1, cpu_cores))
+    if device_type == "gpu" and not use_gpu:
+        logger.warning(
+            "device_type='gpu' requested, but CUDA is unavailable; falling back to CPU."
+        )
 
-    logger.info("Loading model '%s' on %s.", model_id, "GPU:0" if use_gpu else "CPU")
+    device_arg = 0 if use_gpu else -1
+    extra_kwargs: dict[str, Any] = {}
+    if use_gpu:
+        try:
+            gpu_name = torch.cuda.get_device_name(0)
+        except Exception:
+            gpu_name = "CUDA:0"
+        sig_params = inspect.signature(pipeline).parameters
+        if "dtype" in sig_params:
+            extra_kwargs["dtype"] = torch.float16
+        else:
+            extra_kwargs["torch_dtype"] = torch.float16
+        logger.info("Loading model '%s' on GPU:0 (%s, fp16).", model_id, gpu_name)
+    else:
+        torch.set_num_threads(max(1, cpu_cores))
+        logger.info("Loading model '%s' on CPU.", model_id)
+
     clf = pipeline(
         "sentiment-analysis",
         model=model_id,
@@ -264,6 +282,7 @@ def _build_local_pipeline(
         truncation=True,
         max_length=512,
         device=device_arg,
+        **extra_kwargs,
     )
     config_obj = getattr(getattr(clf, "model", None), "config", None)
     raw_num_labels = getattr(config_obj, "num_labels", None)

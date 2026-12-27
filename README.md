@@ -6,6 +6,7 @@ A zero-cost Medallion data pipeline that collects Reddit discussions, runs multi
 [![DuckDB](https://img.shields.io/badge/DuckDB-1.1+-FFF000.svg)](https://duckdb.org/)
 [![Parquet](https://img.shields.io/badge/Parquet-ZSTD-4B8BBE.svg)](https://parquet.apache.org/)
 [![Docker](https://img.shields.io/badge/Docker-Multi--Stage-blue.svg)](https://www.docker.com/)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/BrplT0/Reddit-Sentinel-Pipeline/blob/refactor/cleanup/notebooks/colab_gpu_pipeline.ipynb)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ---
@@ -51,8 +52,14 @@ All Parquet writes are **atomic** (`.<name>.<uuid>.tmp` + `os.replace`) with **Z
 
 Scoring backend (`[analysis].device_type` in `config/config.ini`):
 - `kaggle_auto` (default): uploads only unscored `(comment_id, body_clean)` rows in ZSTD `delta_comments.parquet` to a Kaggle GPU kernel. When delta rows `< min_rows_fallback_cpu` (default `100`) and `torch` is installed, automatically falls back to local CPU using the same `hf_model_id`.
+- `gpu`: runs local or **Google Colab CUDA GPU** inference with **FP16** acceleration (`torch.float16`).
 - `cpu`: runs local CPU inference (PyTorch CPU-only build in the `pipeline` Docker stage).
-- `gpu`: runs local CUDA GPU inference when available.
+
+### Google Colab GPU (T4 / L4 / A100)
+
+If Kaggle GPU sessions stay `QUEUED`, open [notebooks/colab_gpu_pipeline.ipynb](https://colab.research.google.com/github/BrplT0/Reddit-Sentinel-Pipeline/blob/refactor/cleanup/notebooks/colab_gpu_pipeline.ipynb) directly in Google Colab:
+- **Mode A (Full E2E Live Run):** Runs `Bronze -> Silver Clean -> FP16 CUDA GPU Scoring -> No-Op Check -> Gold DuckDB -> Interactive Plotly World Map` directly in Colab.
+- **Mode B (Hybrid Delta Workflow):** Export only unscored comments locally (`--stage colab-export`), score `delta_comments.parquet` on Colab GPU, and import `scored_delta.parquet` back (`--stage colab-import`) to refresh Silver & Gold tables.
 
 ---
 
@@ -71,6 +78,8 @@ Reddit-Sentinel-Pipeline/
 │   ├── state/
 │   ├── interchange/
 │   └── logs/
+├── notebooks/
+│   └── colab_gpu_pipeline.ipynb  # Interactive Google Colab GPU (T4/L4/A100) notebook
 ├── scripts/
 │   ├── smoke_live_api.py         # Manual Reddit/Kaggle auth smoke test
 │   └── smoke_live_silver_kaggle.py
@@ -139,11 +148,15 @@ python main.py --stage bronze --date 2026-12-27
 python main.py --stage silver --date 2026-12-27
 python main.py --stage gold --date 2026-12-27
 
+# Hybrid Google Colab GPU delta workflow (no Reddit credentials required)
+python main.py --stage colab-export --date 2026-12-27
+python main.py --stage colab-import --date 2026-12-27 --scored-parquet data/interchange/colab/scored_delta.parquet
+
 # Use a custom config file
 python main.py --stage all --config config/config.ini
 ```
 
-`--stage silver` and `--stage gold` run offline without requiring Reddit API credentials.
+`--stage silver`, `--stage gold`, `--stage colab-export`, and `--stage colab-import` run offline without requiring Reddit API credentials.
 
 ---
 

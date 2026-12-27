@@ -39,6 +39,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to config.ini.",
     )
+    parser.add_argument(
+        "--scored-parquet",
+        default=None,
+        help="Optional path to scored_delta.parquet for --stage colab-import.",
+    )
     return parser
 
 
@@ -57,6 +62,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_date=validated_date,
             config_path=args.config,
             logger=logger,
+            scored_parquet_path=args.scored_parquet,
         )
     except (ConfigurationError, DataQualityError, ValueError) as exc:
         logger.critical("Pipeline failed: %s", exc)

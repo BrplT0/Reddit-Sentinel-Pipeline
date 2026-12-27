@@ -11,6 +11,10 @@ from uuid import uuid4
 import duckdb
 import pandas as pd
 
+from src.analyzers.kaggle_kernel_template import (
+    DELTA_INPUT_FILENAME,
+    SCORED_OUTPUT_FILENAME,
+)
 from src.analyzers.sentiment_analyzer import (
     normalize_sentiment_outputs,
     score_comments_local,
@@ -21,7 +25,11 @@ from src.core.settings import Settings
 from src.core.timeutils import utc_now
 from src.quality.validators import validate_silver_clean, validate_silver_scored
 from src.storage.duckdb_store import parquet_glob
-from src.storage.parquet_io import write_partitioned_parquet
+from src.storage.parquet_io import (
+    atomic_write_parquet,
+    read_parquet_file,
+    write_partitioned_parquet,
+)
 from src.storage.schemas import (
     SILVER_COMMENTS_CLEAN_SCHEMA,
     SILVER_COMMENTS_SCORED_SCHEMA,
@@ -63,6 +71,16 @@ class SilverSummary:
     run_date: str
     clean: SilverCleanSummary
     score: SilverScoreSummary
+
+
+@dataclass(frozen=True)
+class ColabExportSummary:
+    """Summary metrics produced by exporting unscored Silver delta rows for Google Colab."""
+
+    run_date: str
+    clean: SilverCleanSummary
+    delta_rows: int
+    delta_parquet_path: Path | None
 
 
 def _query_bronze_candidates(
@@ -527,3 +545,176 @@ def run_silver_stage(
         automator_factory=automator_factory,
     )
     return SilverSummary(run_date=date_str, clean=clean_summary, score=score_summary)
+
+
+def export_colab_delta_stage(
+    *,
+    logger: logging.Logger,
+    settings: Settings,
+    paths: DataPaths,
+    output_path: Path | None = None,
+    run_date: str | None = None,
+    now_utc: datetime | None = None,
+) -> ColabExportSummary:
+    """Clean Bronze comments and export only unscored (comment_id, body_clean) for Colab GPU."""
+    reference_now = now_utc or utc_now()
+    date_str = run_date or reference_now.strftime("%Y-%m-%d")
+    paths.ensure_dirs()
+
+    clean_summary = run_silver_clean_stage(
+        logger=logger,
+        settings=settings,
+        paths=paths,
+        run_date=date_str,
+        now_utc=reference_now,
+    )
+    delta_df = _query_unscored_clean_delta(paths)
+    target = (
+        Path(output_path)
+        if output_path is not None
+        else (paths.colab_dir / DELTA_INPUT_FILENAME)
+    )
+
+    if delta_df.empty:
+        target.unlink(missing_ok=True)
+        logger.info("No unscored Silver clean comments to export for Colab.")
+        return ColabExportSummary(
+            run_date=date_str,
+            clean=clean_summary,
+            delta_rows=0,
+            delta_parquet_path=None,
+        )
+
+    payload_df = pd.DataFrame(
+        {
+            "comment_id": delta_df["comment_id"].astype(str),
+            "body_clean": delta_df["body_clean"].fillna("").astype(str),
+        }
+    )
+    written_path = atomic_write_parquet(
+        payload_df,
+        target,
+        compression=settings.parquet_compression,
+    )
+    logger.info(
+        "Exported %d unscored delta rows for Colab GPU to %s.",
+        len(payload_df),
+        written_path,
+    )
+    return ColabExportSummary(
+        run_date=date_str,
+        clean=clean_summary,
+        delta_rows=len(payload_df),
+        delta_parquet_path=written_path,
+    )
+
+
+def import_colab_scored_stage(
+    *,
+    logger: logging.Logger,
+    settings: Settings,
+    paths: DataPaths,
+    input_path: Path | None = None,
+    run_date: str | None = None,
+    now_utc: datetime | None = None,
+) -> SilverScoreSummary:
+    """Import scored_delta.parquet returned from Colab GPU, validate DQ, and write to Silver."""
+    reference_now = now_utc or utc_now()
+    date_str = run_date or reference_now.strftime("%Y-%m-%d")
+    paths.ensure_dirs()
+
+    source = (
+        Path(input_path)
+        if input_path is not None
+        else (paths.colab_dir / SCORED_OUTPUT_FILENAME)
+    )
+    if not source.exists():
+        raise FileNotFoundError(
+            f"Colab scored Parquet not found at {source}. "
+            f"Run the Colab GPU notebook and place '{SCORED_OUTPUT_FILENAME}' there "
+            "(or pass --scored-parquet)."
+        )
+
+    predictions_df = read_parquet_file(source)
+    if "comment_id" not in predictions_df.columns:
+        raise ValueError(
+            f"Colab scored Parquet '{source}' is missing required 'comment_id' column."
+        )
+
+    delta_df = _query_unscored_clean_delta(paths)
+    if delta_df.empty:
+        logger.info("No unscored Silver clean comments available; Colab import is a no-op.")
+        return SilverScoreSummary(
+            run_date=date_str,
+            delta_candidates=0,
+            backend_used="noop",
+            valid_scored_rows=0,
+            quarantined_rows=0,
+            scored_parquet_path=None,
+            quarantine_parquet_path=None,
+        )
+
+    pred_ids = set(predictions_df["comment_id"].astype(str))
+    matched_delta = delta_df[delta_df["comment_id"].astype(str).isin(pred_ids)].copy()
+    if matched_delta.empty:
+        logger.info(
+            "None of the %d Colab predictions matched unscored Silver rows; import is a no-op.",
+            len(predictions_df),
+        )
+        return SilverScoreSummary(
+            run_date=date_str,
+            delta_candidates=0,
+            backend_used="noop",
+            valid_scored_rows=0,
+            quarantined_rows=0,
+            scored_parquet_path=None,
+            quarantine_parquet_path=None,
+        )
+
+    merged_df = _merge_predictions_with_clean_delta(
+        matched_delta,
+        predictions_df,
+        model_id=settings.hf_model_id,
+    )
+    valid_df, quarantine_df = validate_silver_scored(merged_df, run_ts=reference_now)
+
+    batch_token = uuid4().hex[:8]
+    scored_path: Path | None = None
+    if not valid_df.empty:
+        scored_path = write_partitioned_parquet(
+            valid_df,
+            paths.silver_comments_scored,
+            date_str,
+            filename=f"part_{batch_token}.parquet",
+            compression=settings.parquet_compression,
+            schema=SILVER_COMMENTS_SCORED_SCHEMA,
+        )
+
+    quarantine_path: Path | None = None
+    if not quarantine_df.empty:
+        quarantine_path = write_partitioned_parquet(
+            quarantine_df,
+            paths.silver_quarantine,
+            date_str,
+            filename=f"scored_rejected_{batch_token}.parquet",
+            compression=settings.parquet_compression,
+            schema=SILVER_QUARANTINE_SCHEMA,
+        )
+
+    summary = SilverScoreSummary(
+        run_date=date_str,
+        delta_candidates=len(matched_delta),
+        backend_used="colab",
+        valid_scored_rows=len(valid_df),
+        quarantined_rows=len(quarantine_df),
+        scored_parquet_path=scored_path,
+        quarantine_parquet_path=quarantine_path,
+    )
+    logger.info(
+        "Colab import complete [%s]: matched=%d, valid=%d, quarantined=%d.",
+        summary.run_date,
+        summary.delta_candidates,
+        summary.valid_scored_rows,
+        summary.quarantined_rows,
+    )
+    return summary
