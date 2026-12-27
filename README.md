@@ -1,12 +1,45 @@
 # Reddit Sentinel Pipeline
 
-A zero-cost Medallion data pipeline that collects Reddit discussions, runs multilingual sentiment analysis, aggregates daily country metrics in DuckDB, and serves an interactive Streamlit dashboard backed exclusively by Gold ZSTD Parquet tables.
+A cost-efficient Medallion data pipeline that collects global Reddit discussions, runs multilingual sentiment analysis on serverless GPUs (**Modal T4 FP16**), aggregates daily country metrics in **DuckDB**, and serves an interactive **Streamlit** dashboard backed exclusively by Gold **ZSTD Parquet** tables.
 
 [![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![DuckDB](https://img.shields.io/badge/DuckDB-1.1+-FFF000.svg)](https://duckdb.org/)
 [![Parquet](https://img.shields.io/badge/Parquet-ZSTD-4B8BBE.svg)](https://parquet.apache.org/)
+[![Modal](https://img.shields.io/badge/Modal-Serverless%20T4%20FP16-00C853.svg)](https://modal.com/)
 [![Docker](https://img.shields.io/badge/Docker-Multi--Stage-blue.svg)](https://www.docker.com/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+---
+
+## Dashboard & Pipeline Preview
+
+### Interactive World Happiness Map (125 Countries)
+
+![Interactive World Happiness Map](docs/images/dashboard_global_map.jpg)
+
+*Live Gold Parquet snapshot across **125 tracked countries**, **29,637 latest-day comments** (**55,042 total scored comments** across **362 daily country data points**).*
+
+### Country Rankings & Score Distribution
+
+![Country Rankings and Score Distribution](docs/images/dashboard_rankings.png)
+
+*Top 10 happiest and bottom 10 lowest-scoring countries (with `Reds_r` intensity scaling and unclipped labels), score histogram, and daily subreddit breakdown.*
+
+### Historical Trends Analysis (UTC)
+
+![Historical Trends Analysis](docs/images/dashboard_trends.jpg)
+
+*Per-country daily sentiment trends grouped strictly by `created_utc::DATE` in UTC, with overall change metrics and summary statistics.*
+
+### Incremental CLI Execution & Idempotency
+
+![Incremental Subreddit Validation](docs/images/pipeline_incremental_validation.png)
+
+*Live subreddit validation showing 7-day Parquet cache hits (183/187), newly approved subreddits (`r/AskAnAmerican`, `r/brasil`, `r/vzla`, `r/AskARussian`), and per-subreddit post checkpoint skips.*
+
+![Idempotent Pipeline Completion](docs/images/pipeline_gold_complete.png)
+
+*Idempotent re-run demonstrating DuckDB `ANTI JOIN` zero-cost delta skipping (`No unscored Silver clean comments found; skipping scoring stage`) and atomic Gold table materialization (`55,042` scored inputs -> `125` country snapshots).*
 
 ---
 
@@ -19,13 +52,14 @@ Reddit API (PRAW)
 Bronze Layer  data/bronze/{subreddits,posts,comments}/date=YYYY-MM-DD/*.parquet
   │  • 7-day subreddit eligibility cache (data/state/subreddit_cache.parquet)
   │  • HTTP 429 exponential backoff + Retry-After handling
-  │  • Incremental post checkpoints (data/state/checkpoints/*.json)
+  │  • Incremental 10-post batch checkpoints (data/state/checkpoints/*.json)
   ▼
 Silver Layer  data/silver/{comments_clean,comments_scored,quarantine}/date=YYYY-MM-DD/*.parquet
   │  • comment_id deduplication & URL/HTML/control stripping
   │  • Preserves emojis, punctuation, casing, and multilingual scripts
   │  • Bot / [deleted] / [removed] / DQ filtering with quarantine audit trail
-  │  • DuckDB ANTI JOIN delta scoring (uploads ONLY unscored rows to Kaggle)
+  │  • DuckDB ANTI JOIN delta scoring (sends ONLY unscored rows to Modal T4 GPU)
+  │  • Balanced cross-country cap (max_delta_rows_per_run = 60000) for budget safety
   ▼
 Gold Layer    data/gold/{country_daily_sentiment,country_latest_snapshot,subreddit_daily_stats}.parquet
   │  • Pure in-memory DuckDB SQL grouped by created_utc::DATE (UTC comment_date)
@@ -38,11 +72,16 @@ Dashboard     src/dashboard/app.py (Streamlit + Plotly)
      • Sidebar min_comments, score range, and Top-N filters
 ```
 
-All Parquet writes are **atomic** (`.<name>.<uuid>.tmp` + `os.replace`) with **ZSTD** compression so the dashboard never reads a partially written file.
+All Parquet writes are **atomic** (`.<name>.<uuid>.tmp` + `os.replace`) with **ZSTD** compression so the dashboard never reads a partially written file. All DuckDB sessions run in-memory (`duckdb.connect(":memory:")`) with `SET TimeZone = 'UTC'` and `hive_partitioning=true, union_by_name=true`.
+
+### Methodology Note
+
+- Each comment receives a sentiment bucket (`NEGATIVE`, `NEUTRAL`, `POSITIVE`), polarity, and model confidence score. `weighted_sentiment = polarity * confidence` lies in `[-1, 1]`.
+- National and news subreddit `hot` feeds are heavily skewed toward political, economic, and current-events discussions, while neutral comments contribute `0.0`. As a result, the global country average naturally centers below `0.0` (around `-0.27` in the live 125-country snapshot), reflecting expected social-media discourse dynamics rather than a scoring defect.
 
 ---
 
-## Sentiment Models & Scoring Routing
+## Sentiment Models & Scoring Backends
 
 | Key | Hugging Face Model ID | Classes | Notes |
 |-----|------------------------|---------|-------|
@@ -50,9 +89,9 @@ All Parquet writes are **atomic** (`.<name>.<uuid>.tmp` + `os.replace`) with **Z
 | `distilbert` | `tabularisai/multilingual-sentiment-analysis` | 5-class (`[-1, -0.5, 0, 0.5, 1]`) | Faster / lighter footprint |
 
 Scoring backend (`[analysis].device_type` in `config/config.ini`):
-- `modal_auto` (default): runs **Modal serverless T4 GPU** scoring with **FP16** acceleration and zero queue time using ephemeral containers (`scaledown_window=2`) and a persistent Hugging Face cache volume. Falls back to local CPU when delta rows `< modal.min_rows_fallback_cpu` (default `100`) and `torch` is installed.
-- `modal`: always runs on Modal serverless GPU (T4/L4/A10G/A100).
-- `kaggle_auto`: uploads only unscored `(comment_id, body_clean)` rows in ZSTD `delta_comments.parquet` to a Kaggle GPU kernel. Falls back to local CPU when delta rows `< kaggle.min_rows_fallback_cpu` (default `100`) and `torch` is installed.
+- `modal_auto` (default): runs **Modal serverless T4 GPU** scoring with **FP16** acceleration, zero queue time, ephemeral containers (`scaledown_window=2`), warm multi-chunk model reuse (`_CLASSIFIER_CACHE`), and a persistent Hugging Face cache Volume (`reddit-sentinel-hf-cache`). A full global run (~55k comments) costs roughly **$0.03–$0.04** on Modal T4. Falls back to local CPU when delta rows `< modal.min_rows_fallback_cpu` (default `100`) and `torch` is installed.
+- `modal`: always runs on Modal serverless GPU (`T4` / `L4` / `A10G` / `A100`).
+- `kaggle_auto`: legacy backend that uploads only unscored `(comment_id, body_clean)` rows in ZSTD `delta_comments.parquet` to a Kaggle GPU kernel. Falls back to local CPU below `kaggle.min_rows_fallback_cpu` (default `100`).
 - `gpu`: runs local CUDA GPU inference with FP16 (`torch.float16`).
 - `cpu`: runs local CPU inference (PyTorch CPU-only build in the `pipeline` Docker stage).
 
@@ -63,9 +102,11 @@ Scoring backend (`[analysis].device_type` in `config/config.ini`):
 ```
 Reddit-Sentinel-Pipeline/
 ├── assets/
-│   └── subreddits.csv.template   # Seed list (auto-copied to assets/subreddits.csv if absent)
+│   └── subreddits.csv.template   # Global 187-row seed catalog (auto-copied to assets/subreddits.csv)
 ├── config/
-│   └── config.ini                # Typed pipeline settings
+│   └── config.ini                # Typed pipeline & budget configuration
+├── docs/
+│   └── images/                   # Dashboard & CLI screenshots used in README
 ├── data/                         # Generated Medallion layers (gitignored)
 │   ├── bronze/
 │   ├── silver/
@@ -77,17 +118,17 @@ Reddit-Sentinel-Pipeline/
 │   ├── smoke_live_api.py         # Manual Reddit/Kaggle auth smoke test
 │   └── smoke_live_silver_kaggle.py
 ├── src/
-│   ├── analyzers/                # Sentiment normalizer, Kaggle template, DuckDB Gold SQL
-│   ├── checkers/                 # Subreddit validation with 7-day cache
-│   ├── core/                     # Settings, paths, logger, retry, timeutils, Reddit client
-│   ├── dashboard/                # DuckDB Gold data_loader + Streamlit app
+│   ├── analyzers/                # Sentiment normalizer, Modal remote GPU app, Kaggle template, Gold SQL
+│   ├── checkers/                 # Subreddit validation with 7-day Parquet cache & incremental flushes
+│   ├── core/                     # Settings, BOM/quote env sanitizer, paths, logger, retry, timeutils, Reddit client
+│   ├── dashboard/                # DuckDB Gold data_loader + Streamlit/Plotly app
 │   ├── pipeline/                 # bronze.py, silver.py, gold.py, runner.py, scheduler.py
 │   ├── quality/                  # Silver & Gold DQ validators + quarantine
 │   ├── scrapers/                 # Incremental Bronze post & comment scrapers
 │   ├── storage/                  # Atomic Parquet I/O, DuckDB store, PyArrow schemas, checkpoints
-│   └── utils/                    # Multilingual cleaner & Kaggle Parquet automator
-├── tests/                        # Unit, integration, E2E, and dashboard loader tests
-├── Dockerfile                    # Multi-stage: base, test, dashboard, pipeline
+│   └── utils/                    # Multilingual cleaner, Modal automator, Kaggle automator, subreddit stats
+├── tests/                        # Unit, integration, E2E, CLI, Modal & dashboard tests (103 passing)
+├── Dockerfile                    # Multi-stage: base, test, dashboard-deps, dashboard, pipeline
 ├── docker-compose.yml            # dashboard (lightweight), pipeline, scheduler
 └── main.py                       # CLI entrypoint (--stage, --date, --config)
 ```
@@ -113,79 +154,78 @@ Recommended for instant Modal serverless GPU scoring (no queue time):
 - `MODAL_TOKEN_ID` (`ak-...` from `https://modal.com/settings/tokens`)
 - `MODAL_TOKEN_SECRET` (`as-...` from `https://modal.com/settings/tokens`)
 
-Optional for Kaggle GPU scoring:
+Optional for legacy Kaggle GPU scoring:
 - `KAGGLE_API_TOKEN` (`KGAT_...` format, `kaggle>=2.0,<2.3`)
 - `KAGGLE_USERNAME` (used for `<username>/<dataset-slug>` metadata)
 
 ### 2. Subreddit Seed List
 
-`assets/subreddits.csv` is auto-seeded from `assets/subreddits.csv.template` on the first run. Edit `assets/subreddits.csv` to customize tracked countries and subreddits.
+`assets/subreddits.csv` is auto-seeded from `assets/subreddits.csv.template` on the first run (includes global coverage across Europe, North/South America, Asia, Africa, and Oceania, e.g. `AskAnAmerican`, `brasil`, `AskARussian`, `vzla`). Edit `assets/subreddits.csv` to customize tracked countries and subreddits.
 
 ### 3. Pipeline Settings (`config/config.ini`)
 
-Key sections:
-- `[global]`: `category`, `comment_max_days`
-- `[storage]`: `data_dir`, `parquet_compression`, `subreddit_cache_ttl_days`
-- `[check_subreddits]`: `comment_approve_point`, `sub_approve_point`
-- `[reddit_post_scraper]`: `post_limit`, `post_comment_approve_limit`
-- `[reddit_comment_scraper]`: `comment_link_limit`, `checkpoint_batch_size`, `max_retries`, `retry_base_seconds`
-- `[analysis]`: `device_type`, `cpu_cores`, `model_name`, `min_comment_length`
-- `[modal]`: `app_name`, `gpu`, `batch_size`, `min_rows_fallback_cpu`, `timeout_seconds`
-- `[kaggle]`: `dataset_name`, `min_rows_fallback_cpu`, `poll_interval_seconds`, `timeout_minutes`
+| Section | Key | Default | Purpose |
+|---------|-----|---------|---------|
+| `[global]` | `category` | `all` | Target region (`all`, `europe`, `asia`, `africa`, `north_america`, `south_america`, `oceania`, `world`) |
+| `[global]` | `comment_max_days` | `7` | Lookback window in days |
+| `[storage]` | `parquet_compression` | `zstd` | Atomic Parquet codec |
+| `[storage]` | `subreddit_cache_ttl_days` | `7` | TTL for subreddit validation cache |
+| `[check_subreddits]` | `sub_approve_point` | `20000` | Minimum subscriber count |
+| `[check_subreddits]` | `comment_approve_point` | `100` | Minimum recent comments in bounded scan |
+| `[reddit_post_scraper]` | `post_limit` | `25` | Max posts scraped per subreddit |
+| `[reddit_post_scraper]` | `post_comment_approve_limit` | `15` | Min comments required on a post |
+| `[reddit_comment_scraper]` | `comment_link_limit` | `0` | Fast `replace_more` limit |
+| `[reddit_comment_scraper]` | `checkpoint_batch_size` | `10` | Posts per incremental Parquet flush |
+| `[analysis]` | `device_type` | `modal_auto` | Scoring backend routing |
+| `[analysis]` | `model_name` | `roberta` | Multilingual sentiment model key |
+| `[modal]` | `gpu` | `T4` | Serverless GPU tier |
+| `[modal]` | `batch_size` | `128` | GPU inference batch size |
+| `[modal]` | `min_rows_fallback_cpu` | `100` | Local CPU fallback threshold |
+| `[modal]` | `max_delta_rows_per_run` | `60000` | Balanced cross-country budget cap (`0` = unlimited) |
+| `[modal]` | `timeout_seconds` | `600` | Timeout per remote scoring call |
 
 ---
 
-## CLI Usage
+## Quick Start (Docker Compose)
 
-```bash
-# Run full Medallion pipeline (Bronze -> Silver -> Gold)
-python main.py
-
-# Run individual stages
-python main.py --stage bronze --date 2026-12-27
-python main.py --stage silver --date 2026-12-27
-python main.py --stage gold --date 2026-12-27
-
-# Use a custom config file
-python main.py --stage all --config config/config.ini
-```
-
-`--stage silver` and `--stage gold` run offline without requiring Reddit API credentials.
-
-### Live Modal T4 GPU Smoke Test
-
-```bash
-docker run --rm --env-file .env reddit-sentinel:test python scripts/smoke_live_silver_kaggle.py --backend modal
-```
-
----
-
-## Docker Usage
-
-The `Dockerfile` defines multi-stage targets:
+The `Dockerfile` defines cached multi-stage targets:
 - `test`: core dependencies + `pytest` and `ruff`
-- `dashboard`: core + Streamlit/Plotly (no PyTorch)
+- `dashboard-deps` / `dashboard`: core + Streamlit/Plotly (no PyTorch)
 - `pipeline`: dashboard + CPU-only `torch` and `transformers`
 
-### Compose Services
-
 ```bash
-# Start lightweight Gold-backed dashboard at http://localhost:8501
+# 1. Start lightweight Gold-backed dashboard at http://localhost:8501
 docker compose up -d dashboard
 
-# Run pipeline manually (writes to ./data)
+# 2. Run full Medallion pipeline (Bronze -> Silver Modal T4 -> Gold DuckDB)
 docker compose run --rm pipeline
 
-# Run individual stage
+# 3. Run an individual stage offline (no Reddit credentials needed)
 docker compose run --rm pipeline python main.py --stage gold
 
-# Start weekly Python scheduler (default: Tuesday 02:00 UTC)
+# 4. Optional: start weekly Python scheduler (default: Tuesday 02:00 UTC)
 docker compose up -d scheduler
 ```
 
 Scheduler environment variables (optional): `TZ`, `SCHEDULER_WEEKDAY` (0=Mon..6=Sun), `SCHEDULER_HOUR`, `SCHEDULER_MINUTE`, `SCHEDULER_INTERVAL_SECONDS`, `SCHEDULER_RUN_ON_STARTUP`.
 
-### Verification (Tests & Lint)
+### Local CLI Usage
+
+```bash
+python main.py
+python main.py --stage bronze --date 2026-12-27
+python main.py --stage silver --date 2026-12-27
+python main.py --stage gold --date 2026-12-27
+python main.py --stage all --config config/config.ini
+```
+
+### Live 5-Stage Modal T4 Smoke Test
+
+```bash
+docker run --rm --env-file .env reddit-sentinel:test python scripts/smoke_live_silver_kaggle.py --backend modal
+```
+
+### Verification (Tests & Lint in Docker)
 
 ```bash
 docker build --target test -t reddit-sentinel:test .
