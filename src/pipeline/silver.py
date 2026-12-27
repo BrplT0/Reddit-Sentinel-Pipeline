@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,6 +43,7 @@ class SilverCleanSummary:
     quarantined_rows: int
     clean_parquet_path: Path | None
     quarantine_parquet_path: Path | None
+    elapsed_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,7 @@ class SilverScoreSummary:
     quarantined_rows: int
     scored_parquet_path: Path | None
     quarantine_parquet_path: Path | None
+    elapsed_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,7 @@ class SilverSummary:
     run_date: str
     clean: SilverCleanSummary
     score: SilverScoreSummary
+    elapsed_seconds: float = 0.0
 
 
 def _query_bronze_candidates(
@@ -161,6 +165,7 @@ def run_silver_clean_stage(
     now_utc: datetime | None = None,
 ) -> SilverCleanSummary:
     """Clean, deduplicate, and DQ-validate incremental Bronze comments into Silver."""
+    stage_t0 = time.perf_counter()
     reference_now = now_utc or utc_now()
     date_str = run_date or reference_now.strftime("%Y-%m-%d")
     paths.ensure_dirs()
@@ -178,6 +183,7 @@ def run_silver_clean_stage(
             quarantined_rows=0,
             clean_parquet_path=None,
             quarantine_parquet_path=None,
+            elapsed_seconds=time.perf_counter() - stage_t0,
         )
 
     clean_glob = parquet_glob(paths.silver_comments_clean)
@@ -231,6 +237,7 @@ def run_silver_clean_stage(
         quarantined_rows=len(quarantine_df),
         clean_parquet_path=clean_path,
         quarantine_parquet_path=quarantine_path,
+        elapsed_seconds=time.perf_counter() - stage_t0,
     )
     logger.info(
         "Silver clean stage complete [%s]: candidates=%d, valid=%d, quarantined=%d.",
@@ -413,6 +420,7 @@ def run_silver_score_stage(
     modal_automator_factory: Callable[[], Any] | None = None,
 ) -> SilverScoreSummary:
     """Incrementally score unscored Silver clean comments and quarantine invalid results."""
+    stage_t0 = time.perf_counter()
     reference_now = now_utc or utc_now()
     date_str = run_date or reference_now.strftime("%Y-%m-%d")
     paths.ensure_dirs()
@@ -428,6 +436,7 @@ def run_silver_score_stage(
             quarantined_rows=0,
             scored_parquet_path=None,
             quarantine_parquet_path=None,
+            elapsed_seconds=time.perf_counter() - stage_t0,
         )
 
     delta_count = len(delta_df)
@@ -565,6 +574,7 @@ def run_silver_score_stage(
         quarantined_rows=len(quarantine_df),
         scored_parquet_path=scored_path,
         quarantine_parquet_path=quarantine_path,
+        elapsed_seconds=time.perf_counter() - stage_t0,
     )
     logger.info(
         "Silver score stage complete [%s]: backend=%s, delta=%d, valid=%d, quarantined=%d.",
@@ -590,6 +600,7 @@ def run_silver_stage(
     modal_automator_factory: Callable[[], Any] | None = None,
 ) -> SilverSummary:
     """Execute Silver clean followed by Silver incremental sentiment scoring."""
+    stage_t0 = time.perf_counter()
     reference_now = now_utc or utc_now()
     date_str = run_date or reference_now.strftime("%Y-%m-%d")
 
@@ -611,4 +622,9 @@ def run_silver_stage(
         automator_factory=automator_factory,
         modal_automator_factory=modal_automator_factory,
     )
-    return SilverSummary(run_date=date_str, clean=clean_summary, score=score_summary)
+    return SilverSummary(
+        run_date=date_str,
+        clean=clean_summary,
+        score=score_summary,
+        elapsed_seconds=time.perf_counter() - stage_t0,
+    )

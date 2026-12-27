@@ -29,6 +29,10 @@ class BronzeSummary:
     approved_posts: int
     new_comments: int
     skipped_posts: int
+    validation_seconds: float = 0.0
+    posts_seconds: float = 0.0
+    comments_seconds: float = 0.0
+    elapsed_seconds: float = 0.0
 
 
 def run_bronze_stage(
@@ -49,7 +53,9 @@ def run_bronze_stage(
     checkpoints = CheckpointStore(paths.checkpoints_dir)
 
     seed_df = subreddits_df if subreddits_df is not None else pd.read_csv(resolve_subreddits_csv())
+    stage_t0 = time.perf_counter()
 
+    val_t0 = time.perf_counter()
     validated_df, cache_hits = validate_subreddits(
         seed_df,
         reddit=reddit,
@@ -60,8 +66,10 @@ def run_bronze_stage(
         now_utc=reference_now,
         sleep_fn=sleep_fn,
     )
+    validation_seconds = time.perf_counter() - val_t0
     approved_subreddits = int(validated_df["approved"].sum()) if not validated_df.empty else 0
 
+    posts_t0 = time.perf_counter()
     posts_df = scrape_posts_bronze(
         validated_df,
         reddit=reddit,
@@ -73,8 +81,10 @@ def run_bronze_stage(
         now_utc=reference_now,
         sleep_fn=sleep_fn,
     )
+    posts_seconds = time.perf_counter() - posts_t0
     approved_posts = int(posts_df["approved"].sum()) if not posts_df.empty else 0
 
+    comments_t0 = time.perf_counter()
     new_comments_df, skipped_posts = scrape_comments_bronze(
         posts_df,
         reddit=reddit,
@@ -86,6 +96,8 @@ def run_bronze_stage(
         now_utc=reference_now,
         sleep_fn=sleep_fn,
     )
+    comments_seconds = time.perf_counter() - comments_t0
+    elapsed_seconds = time.perf_counter() - stage_t0
 
     summary = BronzeSummary(
         run_date=date_str,
@@ -95,6 +107,10 @@ def run_bronze_stage(
         approved_posts=approved_posts,
         new_comments=len(new_comments_df),
         skipped_posts=skipped_posts,
+        validation_seconds=validation_seconds,
+        posts_seconds=posts_seconds,
+        comments_seconds=comments_seconds,
+        elapsed_seconds=elapsed_seconds,
     )
     logger.info(
         "Bronze stage complete [%s]: approved_subs=%d (cached=%d), posts=%d (approved=%d), "

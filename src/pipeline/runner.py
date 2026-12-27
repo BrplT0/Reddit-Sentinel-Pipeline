@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -31,6 +32,15 @@ class PipelineRunResult:
     bronze: BronzeSummary | None = None
     silver: SilverSummary | None = None
     gold: GoldSummary | None = None
+    elapsed_seconds: float = 0.0
+
+
+def format_duration(seconds: float) -> str:
+    """Format elapsed seconds as 'Xm YYs' (e.g. '14m 05.2s')."""
+    safe = max(0.0, float(seconds))
+    minutes = int(safe // 60)
+    rem = safe - (minutes * 60)
+    return f"{minutes}m {rem:04.1f}s"
 
 
 def validate_run_date(date_str: str) -> str:
@@ -86,6 +96,7 @@ def run_pipeline(
         effective_date,
         resolved_paths.base_dir,
     )
+    run_t0 = time.perf_counter()
 
     bronze_summary: BronzeSummary | None = None
     silver_summary: SilverSummary | None = None
@@ -125,6 +136,61 @@ def run_pipeline(
             now_utc=reference_now,
         )
 
+    total_elapsed = time.perf_counter() - run_t0
+    lines = [
+        "=" * 64,
+        f"PIPELINE EXECUTION SUMMARY [stage={normalized_stage}, date={effective_date}]",
+        "-" * 64,
+    ]
+    if bronze_summary is not None:
+        lines.extend(
+            [
+                f"[Bronze] Subreddit Validation : "
+                f"{format_duration(bronze_summary.validation_seconds):>10}  "
+                f"({bronze_summary.approved_subreddits:,} approved, "
+                f"{bronze_summary.cached_subreddits:,} cached)",
+                f"[Bronze] Post Scraping        : "
+                f"{format_duration(bronze_summary.posts_seconds):>10}  "
+                f"({bronze_summary.posts_scraped:,} posts, "
+                f"{bronze_summary.approved_posts:,} approved)",
+                f"[Bronze] Comment Scraping     : "
+                f"{format_duration(bronze_summary.comments_seconds):>10}  "
+                f"({bronze_summary.new_comments:,} new comments, "
+                f"{bronze_summary.skipped_posts:,} skipped posts)",
+                f"[Bronze] Total                : "
+                f"{format_duration(bronze_summary.elapsed_seconds):>10}",
+            ]
+        )
+    if silver_summary is not None:
+        lines.extend(
+            [
+                f"[Silver] Clean & DQ Filter    : "
+                f"{format_duration(silver_summary.clean.elapsed_seconds):>10}  "
+                f"({silver_summary.clean.valid_clean_rows:,} valid, "
+                f"{silver_summary.clean.quarantined_rows:,} quarantined)",
+                f"[Silver] Sentiment Scoring    : "
+                f"{format_duration(silver_summary.score.elapsed_seconds):>10}  "
+                f"({silver_summary.score.valid_scored_rows:,} scored via "
+                f"{silver_summary.score.backend_used})",
+                f"[Silver] Total                : "
+                f"{format_duration(silver_summary.elapsed_seconds):>10}",
+            ]
+        )
+    if gold_summary is not None:
+        lines.append(
+            f"[Gold]   DuckDB Aggregation   : "
+            f"{format_duration(gold_summary.elapsed_seconds):>10}  "
+            f"({gold_summary.scored_comments_input:,} comments -> "
+            f"{gold_summary.country_snapshot_rows:,} countries)"
+        )
+    lines.extend(
+        [
+            "-" * 64,
+            f"TOTAL PIPELINE DURATION       : {format_duration(total_elapsed):>10}",
+            "=" * 64,
+        ]
+    )
+    resolved_logger.info("\n%s", "\n".join(lines))
     resolved_logger.info(
         "Pipeline finished successfully [stage=%s, date=%s].",
         normalized_stage,
@@ -136,4 +202,5 @@ def run_pipeline(
         bronze=bronze_summary,
         silver=silver_summary,
         gold=gold_summary,
+        elapsed_seconds=total_elapsed,
     )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +33,7 @@ class GoldSummary:
     country_daily_path: Path | None
     country_snapshot_path: Path | None
     subreddit_daily_path: Path | None
+    elapsed_seconds: float = 0.0
 
 
 def run_gold_stage(
@@ -43,6 +45,7 @@ def run_gold_stage(
     now_utc: datetime | None = None,
 ) -> GoldSummary:
     """Materialize Gold analytical Parquet tables from Silver scored comments using DuckDB."""
+    stage_t0 = time.perf_counter()
     reference_now = now_utc or utc_now()
     date_str = run_date or reference_now.strftime("%Y-%m-%d")
     paths.ensure_dirs()
@@ -62,6 +65,7 @@ def run_gold_stage(
             country_daily_path=None,
             country_snapshot_path=None,
             subreddit_daily_path=None,
+            elapsed_seconds=time.perf_counter() - stage_t0,
         )
 
     updated_iso = reference_now.isoformat()
@@ -86,6 +90,7 @@ def run_gold_stage(
                 country_daily_path=None,
                 country_snapshot_path=None,
                 subreddit_daily_path=None,
+                elapsed_seconds=time.perf_counter() - stage_t0,
             )
 
         country_daily_sql = build_country_daily_sql("scored_dedup", updated_iso)
@@ -134,6 +139,7 @@ def run_gold_stage(
         country_daily_path=daily_path,
         country_snapshot_path=snapshot_path,
         subreddit_daily_path=subreddit_path,
+        elapsed_seconds=time.perf_counter() - stage_t0,
     )
     logger.info(
         "Gold stage complete [%s]: scored_input=%d, country_daily=%d, "

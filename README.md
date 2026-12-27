@@ -5,7 +5,7 @@ A cost-efficient Medallion data pipeline that collects global Reddit discussions
 [![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![DuckDB](https://img.shields.io/badge/DuckDB-1.1+-FFF000.svg)](https://duckdb.org/)
 [![Parquet](https://img.shields.io/badge/Parquet-ZSTD-4B8BBE.svg)](https://parquet.apache.org/)
-[![Modal](https://img.shields.io/badge/Modal-Serverless%20T4%20FP16-00C853.svg)](https://modal.com/)
+[![Serverless GPU](docs/images/t4-gpu-badge.svg)](https://modal.com/)
 [![Docker](https://img.shields.io/badge/Docker-Multi--Stage-blue.svg)](https://www.docker.com/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -43,6 +43,39 @@ A cost-efficient Medallion data pipeline that collects global Reddit discussions
 
 ---
 
+## Benchmark & Execution Timing
+
+Full from-scratch run target: **~500,000 comments** across global country subreddits using `config/config.ini` defaults and **Modal T4 (FP16)** serverless GPU scoring.
+
+| Stage | Volume | Duration | Notes |
+|-------|--------|----------|-------|
+| **Bronze — Subreddit Validation** | `TBD` subreddits (`TBD` approved) | `TBD min` | Reddit API + 7-day Parquet cache |
+| **Bronze — Post Scraping** | `TBD` posts (`TBD` approved) | `TBD min` | `post_limit=250`, `comment_max_days=30` |
+| **Bronze — Comment Scraping** | `TBD` raw comments | `TBD min` | `comment_link_limit=0`, incremental Parquet flushes |
+| **Silver — Clean & DQ Filter** | `TBD` valid / `TBD` quarantined | `TBD min` | URL/HTML strip, bot & length filter |
+| **Silver — Sentiment Scoring** | `TBD` comments (`Modal T4 FP16`) | `TBD min` | Warm multi-chunk GPU session (`max_delta_rows_per_run=550000`) |
+| **Gold — DuckDB Aggregation** | `TBD` comments -> `TBD` countries | `TBD min` | Atomic ZSTD Parquet swap |
+| **Total Pipeline Duration** | **`TBD` comments** | **`TBD min`** | Estimated cost: `TBD` |
+
+```text
+================================================================
+PIPELINE EXECUTION SUMMARY [stage=all, date=YYYY-MM-DD]
+----------------------------------------------------------------
+[Bronze] Subreddit Validation :   TBDm TBDs  (TBD approved, TBD cached)
+[Bronze] Post Scraping        :   TBDm TBDs  (TBD posts, TBD approved)
+[Bronze] Comment Scraping     :   TBDm TBDs  (TBD new comments, TBD skipped posts)
+[Bronze] Total                :   TBDm TBDs
+[Silver] Clean & DQ Filter    :   TBDm TBDs  (TBD valid, TBD quarantined)
+[Silver] Sentiment Scoring    :   TBDm TBDs  (TBD scored via modal)
+[Silver] Total                :   TBDm TBDs
+[Gold]   DuckDB Aggregation   :   TBDm TBDs  (TBD comments -> TBD countries)
+----------------------------------------------------------------
+TOTAL PIPELINE DURATION       :   TBDm TBDs
+================================================================
+```
+
+---
+
 ## Architecture (Medallion + Atomic ZSTD Parquet)
 
 ```
@@ -59,7 +92,7 @@ Silver Layer  data/silver/{comments_clean,comments_scored,quarantine}/date=YYYY-
   │  • Preserves emojis, punctuation, casing, and multilingual scripts
   │  • Bot / [deleted] / [removed] / DQ filtering with quarantine audit trail
   │  • DuckDB ANTI JOIN delta scoring (sends ONLY unscored rows to Modal T4 GPU)
-  │  • Balanced cross-country cap (max_delta_rows_per_run = 60000) for budget safety
+  │  • Balanced cross-country cap (max_delta_rows_per_run = 550000) for budget safety
   ▼
 Gold Layer    data/gold/{country_daily_sentiment,country_latest_snapshot,subreddit_daily_stats}.parquet
   │  • Pure in-memory DuckDB SQL grouped by created_utc::DATE (UTC comment_date)
@@ -167,22 +200,22 @@ Optional for legacy Kaggle GPU scoring:
 | Section | Key | Default | Purpose |
 |---------|-----|---------|---------|
 | `[global]` | `category` | `all` | Target region (`all`, `europe`, `asia`, `africa`, `north_america`, `south_america`, `oceania`, `world`) |
-| `[global]` | `comment_max_days` | `7` | Lookback window in days |
+| `[global]` | `comment_max_days` | `30` | Lookback window in days |
 | `[storage]` | `parquet_compression` | `zstd` | Atomic Parquet codec |
 | `[storage]` | `subreddit_cache_ttl_days` | `7` | TTL for subreddit validation cache |
-| `[check_subreddits]` | `sub_approve_point` | `20000` | Minimum subscriber count |
-| `[check_subreddits]` | `comment_approve_point` | `100` | Minimum recent comments in bounded scan |
-| `[reddit_post_scraper]` | `post_limit` | `25` | Max posts scraped per subreddit |
-| `[reddit_post_scraper]` | `post_comment_approve_limit` | `15` | Min comments required on a post |
+| `[check_subreddits]` | `sub_approve_point` | `10000` | Minimum subscriber count |
+| `[check_subreddits]` | `comment_approve_point` | `50` | Minimum recent comments in bounded scan |
+| `[reddit_post_scraper]` | `post_limit` | `250` | Max posts scraped per subreddit |
+| `[reddit_post_scraper]` | `post_comment_approve_limit` | `12` | Min comments required on a post |
 | `[reddit_comment_scraper]` | `comment_link_limit` | `0` | Fast `replace_more` limit |
-| `[reddit_comment_scraper]` | `checkpoint_batch_size` | `10` | Posts per incremental Parquet flush |
+| `[reddit_comment_scraper]` | `checkpoint_batch_size` | `25` | Posts per incremental Parquet flush |
 | `[analysis]` | `device_type` | `modal_auto` | Scoring backend routing |
 | `[analysis]` | `model_name` | `roberta` | Multilingual sentiment model key |
 | `[modal]` | `gpu` | `T4` | Serverless GPU tier |
 | `[modal]` | `batch_size` | `128` | GPU inference batch size |
 | `[modal]` | `min_rows_fallback_cpu` | `100` | Local CPU fallback threshold |
-| `[modal]` | `max_delta_rows_per_run` | `60000` | Balanced cross-country budget cap (`0` = unlimited) |
-| `[modal]` | `timeout_seconds` | `600` | Timeout per remote scoring call |
+| `[modal]` | `max_delta_rows_per_run` | `550000` | Balanced cross-country budget cap (`0` = unlimited) |
+| `[modal]` | `timeout_seconds` | `1200` | Timeout per remote scoring call |
 
 ---
 

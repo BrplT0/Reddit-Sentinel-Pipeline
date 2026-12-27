@@ -11,7 +11,7 @@ import pytest
 import main as cli_main
 from src.core.paths import DataPaths
 from src.core.settings import Settings
-from src.pipeline.runner import run_pipeline, validate_run_date
+from src.pipeline.runner import format_duration, run_pipeline, validate_run_date
 from src.pipeline.scheduler import compute_seconds_until_next_run
 from src.storage.parquet_io import read_parquet_file
 
@@ -115,7 +115,8 @@ def _make_fake_reddit() -> _FakeReddit:
     return _FakeReddit({"turkey": _FakeSubreddit("turkey", subscribers=250_000, posts=[post])})
 
 
-def test_medallion_pipeline_end_to_end_and_idempotency(tmp_path: Path):
+def test_medallion_pipeline_end_to_end_and_idempotency(tmp_path: Path, caplog):
+    assert format_duration(125.4) == "2m 05.4s"
     paths = DataPaths.from_root("data", project_root=tmp_path)
     settings = Settings(
         category="europe",
@@ -146,24 +147,30 @@ def test_medallion_pipeline_end_to_end_and_idempotency(tmp_path: Path):
             }
         )
 
-    res1 = run_pipeline(
-        stage="all",
-        run_date="2026-12-27",
-        settings=settings,
-        paths=paths,
-        logger=logger,
-        reddit=reddit,
-        subreddits_df=seed_df,
-        now_utc=FIXED_NOW,
-        local_scorer_fn=fake_scorer,
-    )
+    with caplog.at_level(logging.INFO):
+        res1 = run_pipeline(
+            stage="all",
+            run_date="2026-12-27",
+            settings=settings,
+            paths=paths,
+            logger=logger,
+            reddit=reddit,
+            subreddits_df=seed_df,
+            now_utc=FIXED_NOW,
+            local_scorer_fn=fake_scorer,
+        )
 
+    assert res1.elapsed_seconds >= 0.0
     assert res1.bronze is not None and res1.bronze.new_comments == 2
+    assert res1.bronze.elapsed_seconds >= 0.0
     assert res1.silver is not None
+    assert res1.silver.elapsed_seconds >= 0.0
     assert res1.silver.clean.valid_clean_rows == 1
     assert res1.silver.clean.quarantined_rows == 1
     assert res1.silver.score.valid_scored_rows == 1
     assert res1.gold is not None and res1.gold.country_daily_rows == 1
+    assert res1.gold.elapsed_seconds >= 0.0
+    assert "PIPELINE EXECUTION SUMMARY" in caplog.text
 
     daily_df = read_parquet_file(paths.gold_country_daily)
     assert daily_df.loc[0, "country"] == "Turkey"

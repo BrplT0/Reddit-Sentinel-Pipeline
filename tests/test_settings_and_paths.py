@@ -19,15 +19,18 @@ def test_settings_loads_project_config():
     assert settings.parquet_compression == "zstd"
     assert settings.device_type == "modal_auto"
     assert settings.model_name == "roberta"
-    assert settings.sub_approve_point == 20000
-    assert settings.comment_approve_point == 100
-    assert settings.post_limit == 25
-    assert settings.post_comment_approve_limit == 15
+    assert settings.comment_max_days == 30
+    assert settings.sub_approve_point == 10000
+    assert settings.comment_approve_point == 50
+    assert settings.post_limit == 250
+    assert settings.post_comment_approve_limit == 12
+    assert settings.checkpoint_batch_size == 25
     assert settings.praw_replace_more_limit == 0
     assert settings.modal_gpu == "T4"
     assert settings.modal_batch_size == 128
     assert settings.modal_min_rows_fallback_cpu == 100
-    assert settings.modal_max_delta_rows_per_run == 60000
+    assert settings.modal_max_delta_rows_per_run == 550000
+    assert settings.modal_timeout_seconds == 1200
     assert settings.kaggle_min_rows_fallback_cpu == 100
 
 
