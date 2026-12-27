@@ -56,6 +56,31 @@ def _is_placeholder(value: str, prefixes: tuple[str, ...]) -> bool:
     return any(value.startswith(prefix) for prefix in prefixes)
 
 
+def _clean_env_value(raw: str | None) -> str:
+    val = (raw or "").strip().strip("\r\n")
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        val = val[1:-1].strip()
+    return val
+
+
+def _lookup_env(source: Mapping[str, str], *names: str) -> str:
+    """Look up env keys tolerant of Windows UTF-8 BOM, CRLF endings, and surrounding quotes."""
+    for name in names:
+        if name in source:
+            cleaned = _clean_env_value(source.get(name))
+            if cleaned:
+                return cleaned
+
+    target_set = set(names)
+    for raw_key, raw_val in source.items():
+        if raw_key.lstrip("\ufeff").strip() in target_set:
+            cleaned = _clean_env_value(raw_val)
+            if cleaned:
+                return cleaned
+
+    return ""
+
+
 @dataclass(frozen=True)
 class RedditCredentials:
     """Validated Reddit API credentials loaded from environment variables."""
@@ -67,11 +92,9 @@ class RedditCredentials:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> RedditCredentials:
         source = os.environ if env is None else env
-        client_id = (source.get("REDDIT_CLIENT_ID") or source.get("CLIENT_ID") or "").strip()
-        client_secret = (
-            source.get("REDDIT_CLIENT_SECRET") or source.get("CLIENT_SECRET") or ""
-        ).strip()
-        user_agent = (source.get("REDDIT_USER_AGENT") or source.get("USER_AGENT") or "").strip()
+        client_id = _lookup_env(source, "REDDIT_CLIENT_ID", "CLIENT_ID")
+        client_secret = _lookup_env(source, "REDDIT_CLIENT_SECRET", "CLIENT_SECRET")
+        user_agent = _lookup_env(source, "REDDIT_USER_AGENT", "USER_AGENT")
 
         missing: list[str] = []
         if not client_id or _is_placeholder(client_id, _REDDIT_PLACEHOLDERS):
@@ -105,21 +128,21 @@ class KaggleCredentials:
     def from_env(cls, env: Mapping[str, str] | None = None) -> KaggleCredentials:
         source = os.environ if env is None else env
 
-        raw_token = (source.get("KAGGLE_API_TOKEN") or "").strip()
+        raw_token = _lookup_env(source, "KAGGLE_API_TOKEN")
         api_token = (
             None
             if not raw_token or _is_placeholder(raw_token, _KAGGLE_PLACEHOLDERS)
             else raw_token
         )
 
-        raw_username = (source.get("KAGGLE_USERNAME") or "").strip()
+        raw_username = _lookup_env(source, "KAGGLE_USERNAME")
         username = (
             None
             if not raw_username or _is_placeholder(raw_username, _KAGGLE_PLACEHOLDERS)
             else raw_username
         )
 
-        raw_key = (source.get("KAGGLE_KEY") or "").strip()
+        raw_key = _lookup_env(source, "KAGGLE_KEY")
         legacy_key = (
             None
             if not raw_key or _is_placeholder(raw_key, _KAGGLE_PLACEHOLDERS)
@@ -151,14 +174,14 @@ class ModalCredentials:
     def from_env(cls, env: Mapping[str, str] | None = None) -> ModalCredentials:
         source = os.environ if env is None else env
 
-        raw_id = (source.get("MODAL_TOKEN_ID") or "").strip()
+        raw_id = _lookup_env(source, "MODAL_TOKEN_ID")
         token_id = (
             None
             if not raw_id or _is_placeholder(raw_id, _MODAL_PLACEHOLDERS)
             else raw_id
         )
 
-        raw_secret = (source.get("MODAL_TOKEN_SECRET") or "").strip()
+        raw_secret = _lookup_env(source, "MODAL_TOKEN_SECRET")
         token_secret = (
             None
             if not raw_secret or _is_placeholder(raw_secret, _MODAL_PLACEHOLDERS)

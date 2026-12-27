@@ -1,5 +1,6 @@
 services:
   dashboard:
+    image: reddit-sentinel:dashboard
     container_name: reddit-happiness-dashboard
     build:
       context: .
@@ -13,6 +14,7 @@ services:
     command: ["streamlit", "run", "src/dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
 
   pipeline:
+    image: reddit-sentinel:pipeline
     container_name: reddit-happiness-pipeline
     build:
       context: .
@@ -28,6 +30,7 @@ services:
     stdin_open: true
 
   scheduler:
+    image: reddit-sentinel:pipeline
     container_name: reddit-happiness-scheduler
     build:
       context: .

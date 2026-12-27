@@ -17,16 +17,18 @@ COPY . .
 
 CMD ["pytest", "-v"]
 
-FROM base AS dashboard
+FROM base AS dashboard-deps
 
 COPY requirements-dashboard.txt .
 RUN pip install --no-cache-dir -r requirements-dashboard.txt
+
+FROM dashboard-deps AS dashboard
 
 COPY . .
 
 CMD ["streamlit", "run", "src/dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
 
-FROM dashboard AS pipeline
+FROM dashboard-deps AS pipeline
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.3,<2.7" && \

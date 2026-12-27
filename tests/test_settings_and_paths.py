@@ -148,6 +148,29 @@ def test_modal_credentials_validates_and_rejects_placeholders():
         ModalCredentials.from_env({"MODAL_TOKEN_ID": "ak-only-id"}).validate()
 
 
+def test_credentials_handle_utf8_bom_crlf_and_surrounding_quotes():
+    reddit_creds = RedditCredentials.from_env(
+        {
+            "\ufeffREDDIT_CLIENT_ID": "abc123\r\n",
+            "REDDIT_CLIENT_SECRET": '"sec456"\r',
+            "REDDIT_USER_AGENT": "'MyApp/1.0 by u/dev'",
+        }
+    )
+    assert reddit_creds.client_id == "abc123"
+    assert reddit_creds.client_secret == "sec456"
+    assert reddit_creds.user_agent == "MyApp/1.0 by u/dev"
+
+    modal_creds = ModalCredentials.from_env(
+        {
+            "\ufeffMODAL_TOKEN_ID": '"ak-real-id"\r\n',
+            "MODAL_TOKEN_SECRET": "'as-real-secret'",
+        }
+    )
+    modal_creds.validate()
+    assert modal_creds.token_id == "ak-real-id"
+    assert modal_creds.token_secret == "as-real-secret"
+
+
 def test_data_paths_and_subreddits_seed_copy(tmp_path: Path):
     paths = DataPaths.from_root("data", project_root=tmp_path)
     paths.ensure_dirs()
