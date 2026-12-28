@@ -1,32 +1,48 @@
+from __future__ import annotations
+
 import configparser
-import os
+from pathlib import Path
+from typing import Any
 
-_config = None
+from src.core.paths import PROJECT_ROOT
 
-def load_config(path=None):
+_config: configparser.ConfigParser | None = None
+
+
+def reset_config_cache() -> None:
+    """Clear the cached ConfigParser instance (useful in tests)."""
+    global _config
+    _config = None
+
+
+def load_config(path: str | Path | None = None) -> configparser.ConfigParser:
     global _config
     if _config is None:
         config = configparser.ConfigParser()
-        if path is None:
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            path = os.path.join(base_dir, "..", "..", "config", "config.ini")
+        resolved = Path(path) if path is not None else (PROJECT_ROOT / "config" / "config.ini")
+        resolved = resolved.resolve()
+        if not resolved.exists():
+            raise FileNotFoundError(f"Config not found: {resolved}")
 
-        path = os.path.abspath(path)
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Config not found: {path}")
-
-        config.read(path)
+        config.read(resolved, encoding="utf-8")
         _config = config
 
     return _config
 
-def get_config(section, key, fallback=None, type=str, path=None):
+
+def get_config(
+    section: str,
+    key: str,
+    fallback: Any = None,
+    type: type[Any] = str,
+    path: str | Path | None = None,
+) -> Any:
     config = load_config(path)
-    if type == int:
+    value_type = type
+    if value_type is int:
         return config.getint(section, key, fallback=fallback)
-    elif type == bool:
+    if value_type is bool:
         return config.getboolean(section, key, fallback=fallback)
-    elif type == float:
+    if value_type is float:
         return config.getfloat(section, key, fallback=fallback)
-    else:
-        return config.get(section, key, fallback=fallback)
+    return config.get(section, key, fallback=fallback)

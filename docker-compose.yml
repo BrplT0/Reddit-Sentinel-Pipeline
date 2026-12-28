@@ -1,49 +1,54 @@
-version: '3.8'
-
 services:
-
   dashboard:
+    image: reddit-sentinel:dashboard
     container_name: reddit-happiness-dashboard
-    build: .
-    restart: always
+    build:
+      context: .
+      target: dashboard
+    restart: unless-stopped
     ports:
       - "8501:8501"
+    environment:
+      PYTHONPATH: /app
     volumes:
-      - ./data:/app/data
-      - ./config:/app/config
-    env_file:
-      - .env
-    command: streamlit run src/dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+      - ./data:/app/data:ro
+      - ./config:/app/config:ro
+    command: ["streamlit", "run", "src/dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
 
   pipeline:
+    image: reddit-sentinel:pipeline
     container_name: reddit-happiness-pipeline
-    build: .
+    build:
+      context: .
+      target: pipeline
     volumes:
       - ./data:/app/data
-      - ./config:/app/config
+      - ./config:/app/config:ro
+      - ./assets:/app/assets
     env_file:
       - .env
-    command: python main.py
-
+    command: ["python", "main.py"]
     tty: true
     stdin_open: true
 
   scheduler:
+    image: reddit-sentinel:pipeline
     container_name: reddit-happiness-scheduler
-    build: .
-    restart: always
+    build:
+      context: .
+      target: pipeline
+    restart: unless-stopped
     volumes:
       - ./data:/app/data
-      - ./config:/app/config
-      - /etc/localtime:/etc/localtime:ro
+      - ./config:/app/config:ro
+      - ./assets:/app/assets
     env_file:
       - .env
-    entrypoint: sh -c "
-      apt update && apt install -y cron && apt clean;
-      
-      echo '0 2 * * 2 python /app/main.py' | crontab -;
-      
-      cron -f"
+    environment:
+      TZ: "${TZ:-UTC}"
+      SCHEDULER_WEEKDAY: "${SCHEDULER_WEEKDAY:-1}"
+      SCHEDULER_HOUR: "${SCHEDULER_HOUR:-2}"
+    command: ["python", "-m", "src.pipeline.scheduler"]
 
 networks:
   default:

@@ -1,25 +1,29 @@
 ################################
-# Project Specific: Reddit Country Analysis
+# Project Specific: Reddit Sentinel Pipeline
 ################################
 
-# 1. Security & Secret Inputs
-# Ignore the real, populated (dolu) subreddit list.
+# 1. Local Inputs & Secrets
 assets/subreddits.csv
+.env
+.env.*
+!.env.example
 
-# 2. Generated Data (Outputs)
-# Ignore the ENTIRE data folder.
-# Anyone cloning must create this folder manually.
+# 2. Generated Pipeline Data (Bronze / Silver / Gold / State / Logs)
 data/
 
+# 3. Local Tooling & Planning Files
+AGENTS.md
+.antigravity/
+docs/superpowers/
+
 ################################
-# Standart Python .gitignore (Sadeleştirilmiş)
+# Standard Python .gitignore
 ################################
 
 # Environments
-.env
 .venv
-env/
 venv/
+env/
 ENV/
 
 # Byte-compiled / optimized / DLL files
@@ -48,7 +52,7 @@ cover/
 .pytype/
 .ruff_cache/
 
-# Jupyter Notebook (Data analysis exploration)
+# Jupyter Notebook
 .ipynb_checkpoints
 
 # Installer logs
